@@ -61,6 +61,17 @@ fn on_makes_a_folder_for_the_owner() {
     assert!(t.run("torrents|on", "").unwrap_err().contains("not ready"));
 }
 
+/// The service gives up after too many starts in a few minutes. Those that the owner wants do not count, also after "Try again"
+#[test]
+fn the_owner_begins_anew() {
+    let t = tree("tor-anew", "vpn");
+    for _ in 0..2 {
+        t.put("/run/feather/torrents.starts", "990\n995\n");
+        t.run("torrents|on", "").unwrap();
+        assert!(!t.0.path("/run/feather/torrents.starts").exists());
+    }
+}
+
 #[test]
 fn each_way_has_its_own_list() {
     let t = tree("tor-ways", "vpn");
@@ -165,6 +176,29 @@ fn a_check_stays_due() {
     fs::create_dir(t.0.path(&format!("{home}/running"))).unwrap();
     assert!(prepare(&t.0, "open").is_err());
     assert_eq!(due(), [true, false]);
+}
+
+/// The power fails while Transmission deletes one that was not ready. A part of it is missing then, so it is never handed over like this
+#[cfg(target_os = "linux")]
+#[test]
+fn half_of_it_is_not_complete() {
+    use crate::torrents::prepare;
+    use std::os::unix::fs::PermissionsExt;
+    let t = tree("tor-half", "open");
+    let (home, one) = (format!("{HOME}/open"), || torrents::list(&t.json("downloads")).remove(0));
+    for (clean, mode) in [(true, 0o700), (false, 0o755), (false, 0o700)] {
+        t.put(&format!("{home}/files/{A}/Songs/1.mp3"), "x");
+        t.put(&format!("{home}/files/{A}/Songs__aB3xYz/Songs/2.mp3"), "x");
+        fs::set_permissions(t.0.path(&format!("{home}/files/{A}/Songs__aB3xYz")), fs::Permissions::from_mode(mode)).unwrap();
+        t.put(&format!("{home}/list"), &format!(r#"{{"list":[{{"id":"{A}","share":"Films","stage":"taken","ino":5,"dir":6}}]}}"#));
+        t.put(&format!("{home}/running"), if clean { "no" } else { "yes" });
+        prepare(&t.0, "open").unwrap();
+        // Strangers can call a folder like that as well, but not close it
+        let deleted = !clean && mode == 0o700;
+        assert_eq!((one().stage, one().check, one().ino), if deleted { (Stage::Loading, true, 0) } else { (Stage::Taken, false, 5) }, "{clean} {mode:o}");
+        assert!(t.0.path(&format!("{home}/files/{A}/Songs/1.mp3")).exists());
+        assert_eq!(t.0.path(&format!("{home}/files/{A}/Songs__aB3xYz")).exists(), !deleted, "{clean} {mode:o}");
+    }
 }
 
 /// What was not taken, whatever the reason was, is not complete before a check. That stands on the disk first

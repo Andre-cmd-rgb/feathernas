@@ -1,7 +1,8 @@
 //! Puts `ui/index.html`, `app.css` and `app.js` into one file for each look, compresses them and writes the content
 //! security policy with the hashes of script and style. No other tools are needed. The page Downloads, the viewer for pictures, videos and
-//! texts, and copying from a USB stick are scripts of their own, which the first one loads when somebody needs them. Their hashes are in the same
-//! policy, so nothing else could run in their place, and in their names, so that a page never gets the one of another version.
+//! texts, copying from a USB stick, the window for Tailscale and the steps for a broken disk are scripts of their own, which the first one loads when somebody needs them.
+//! Their hashes are in the same policy, so nothing else could run in their place, and in their names, so that a page never gets the one of
+//! another version.
 
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::Path};
@@ -67,10 +68,12 @@ fn pack(text: &str, to: &Path) -> String {
 
 /// The scripts that are loaded later: the name, what the styles are called in it, and its files. What belongs to the VPN has files
 /// of its own, and so has the window that asks for a folder: two of them need it
-const MORE: [(&str, &str, &[&str], &[&str]); 3] = [
+const MORE: [(&str, &str, &[&str], &[&str]); 5] = [
     ("downloads", "SECOND", &["downloads.css", "picker.css"], &["seal.js", "vpnfile.js", "picker.js", "downloads.js"]),
     ("viewer", "VIEWER", &["viewer.css"], &["viewer.js"]),
     ("stick", "STICK", &["picker.css"], &["picker.js", "stick.js"]),
+    ("tailscale", "TAILSCALE", &["tailscale.css"], &["tailscale.js"]),
+    ("repair", "REPAIR", &[], &["repair.js"]),
 ];
 
 /// The fonts in `ui/fonts`. The page is the same on every device with them, and also without the internet

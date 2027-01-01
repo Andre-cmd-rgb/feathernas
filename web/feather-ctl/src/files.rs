@@ -15,7 +15,7 @@ use feather_common::kernel::{self, stat_open, Access, Dir, Limits, Stat};
 use feather_common::rules::{good_name, good_path, look, Folder, FILES, MAX_PATH};
 use feather_common::shares::{BIN, DATA, FILE_OWNER};
 use feather_common::torrents;
-use feather_common::util::{hex, now_nanos, random};
+use feather_common::util::{now_nanos, random};
 use feather_common::{log, Msg, Res};
 use std::collections::HashSet;
 use std::fs::{File, Permissions};
@@ -39,7 +39,7 @@ const MAX_THREADS: usize = 16;
 const STACK: usize = 128 * 1024;
 /// How long the other side may be silent. Also what a zip waits for a slow browser
 const SILENT: Duration = Duration::from_secs(90);
-const NEWS: Duration = Duration::from_millis(200);
+const NEWS: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 200 });
 const PORTION: usize = 32 * 1024;
 /// Folders up to this size, some 4000 names, are searched for names that only differ in case, as in the kernel
 const SEARCH: u64 = 128 * 1024;
@@ -258,7 +258,8 @@ pub fn place_of(env: &Env, name: &[u8]) -> Do<(&'static str, String)> {
 
 fn share(env: &Env, name: &[u8]) -> Do<Dir> {
     let (data, path) = place_of(env, name)?;
-    Ok(Dir::top(&env.path(data))?.dir(path.as_bytes())?)
+    // Nothing is there if the disk is not: that is no reason to say that somebody has deleted the folder
+    Dir::top(&env.path(data)).and_then(|d| d.dir(path.as_bytes())).map_err(|e| env.open(data).err().map_or_else(|| e.into(), Fail::No))
 }
 
 /// The folder and the last name of a path
@@ -710,7 +711,7 @@ pub trait Visitor {
     fn leave(&mut self, _top: &Dir, _path: &[u8]) -> Do<()> {
         Ok(())
     }
-    /// A folder that is not open to this program: somebody has made it by hand
+    /// A folder that is not open to this program: somebody has made it by hand, or its path is too long
     fn closed(&mut self, _path: &[u8], e: io::Error) -> Do<()> {
         Err(e.into())
     }
@@ -784,7 +785,8 @@ pub fn tour(top: &Dir, v: &mut dyn Visitor) -> Do<()> {
             }
             // Somebody else has removed it
             Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) if e.kind() == ErrorKind::PermissionDenied => v.closed(&deeper, e)?,
+            // Or its path is longer than the kernel takes, after somebody has moved a deep folder into another one
+            Err(e) if e.kind() == ErrorKind::PermissionDenied || is(&e, libc::ENAMETOOLONG) => v.closed(&deeper, e)?,
             Err(e) => return Err(e.into()),
         }
     }
@@ -1163,6 +1165,11 @@ impl Packer<'_> {
 }
 
 impl Visitor for Packer<'_> {
+    /// Also one folder that nobody can open is no reason to do without all the others
+    fn closed(&mut self, path: &[u8], e: io::Error) -> Do<()> {
+        left(self.t, &mut false, path, Err(e.into()))
+    }
+
     fn enter(&mut self, d: &Dir, path: &[u8], below: &mut Below) -> Do<()> {
         self.t.say(&Say::Entry(entry(path, &stat_open(d)?).ok_or(GONE)?), None)?;
         let mut buf = vec![0; PORTION];
@@ -1517,30 +1524,36 @@ struct Placer<'a> {
     copy: bool,
 }
 
+/// So much of a file is copied in one go
+const STEP: u64 = 16 << 20;
+
 impl Placer<'_> {
-    fn file(&mut self, from: &Dir, name: &[u8], to: &Dir, new: &[u8]) -> io::Result<()> {
+    fn file(&mut self, from: &Dir, name: &[u8], to: &Dir, new: &[u8]) -> Do<()> {
         // From here on it is this open file, whatever gets its name
         let mut old = from.file(name)?;
         let s = stat_open(&old)?;
         if !s.is_file() {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            return Err(io::Error::from_raw_os_error(libc::EINVAL).into());
         }
         // Only what nobody can write to any more is given on as it is. A copy is the slower way, and always right
         let finished = s.uid == kernel::my_uid() && s.mode & 0o002 == 0 && !kernel::is_written(&old).unwrap_or(true);
         if !self.copy {
             if finished {
-                return to.name(&old, new);
+                return Ok(to.name(&old, new)?);
             }
             if space(to)?.1 < s.size {
-                return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+                return Err(io::Error::from_raw_os_error(libc::ENOSPC).into());
             }
         }
         let f = to.unnamed(NEW_FILE)?;
         kernel::reads_on(&old);
-        io::copy(&mut old, &mut &f)?;
+        // A large file takes longer than the page waits without a word
+        while io::copy(&mut io::Read::take(&mut old, STEP), &mut &f)? > 0 {
+            tell(self.t, &mut self.news, self.sum)?;
+        }
         kernel::set_time(&f, s.time)?;
         f.sync_all()?;
-        to.name(&f, new)
+        Ok(to.name(&f, new)?)
     }
 
     fn all(&mut self, from: &Dir, to: &Dir, depth: usize) -> Do<()> {
@@ -1710,8 +1723,12 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
     let files = || -> io::Result<(Dir, Option<Name>)> {
         let home = Dir::top(&env.path(&format!("{}/{}", torrents::HOME, way.name()))).map_err(|_| ErrorKind::Other)?;
         let d = home.dir(format!("files/{id}").as_bytes())?;
-        let n = all_names(&d)?.pop();
-        Ok((d, n))
+        let mut all = all_names(&d)?;
+        // Without a name of its own its files lie side by side. Then the folder with the number is the one with everything in it
+        if all.len() > 1 {
+            return Ok((home.dir(b"files")?, Some(id.into())));
+        }
+        Ok((d, all.pop()))
     };
     // What has the hidden name is deleted if all of it is ours. Everybody can open it, so there may be something of somebody else in it.
     // Then it stays, with a name that people see. The same if something comes while we look: that is newer than `seen`
@@ -1810,7 +1827,7 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         into.mkdir(&part, NEW_FOLDER)?;
         into.dir(&part).map_err(Fail::from).and_then(|d| p.all(&from.dir(&name)?, &d, 0))
     } else if s.is_file() {
-        p.file(&from, &name, &into, &part).map_err(Fail::from)
+        p.file(&from, &name, &into, &part)
     } else {
         Err(DAMAGED.into())
     };
@@ -1884,14 +1901,16 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
         Err(Fail::No(m)) if m == NO_BIN => return Err(BIN_GONE.into()),
         r => Some(r?.0),
     };
-    let mut b = [0; 6];
+    let mut b = [0; 4];
     random(&mut b)?;
-    let part = format!(".feather-{}", hex(&b)).into_bytes();
+    // For a moment, and `Used::free` never gives such a high number. If the power goes in between, people see this name and know what it is
+    let part = numbered(&old, u32::from_be_bytes(b) | 1 << 31, false);
     d.name(f, &part)?;
     let who = a.names.get(1).and_then(|n| std::str::from_utf8(n).ok()?.parse().ok()).unwrap_or(0);
     // Before anything changes its place: whatever goes wrong here must not leave the old one under the name of `part`
     let mark = marks::Mark::now(who);
     let seen = a.names.first().filter(|_| place.is_none());
+    let ours = |n: &[u8]| d.stat(n).is_ok_and(|s| stat_open(f).is_ok_and(|ours| ours.ino == s.ino));
     // Both change their places in one step. So there is a complete file under this name at any time, also in a power cut,
     // and what we have then is exactly what was there, whatever somebody has saved a moment before
     let go = || -> Do<()> {
@@ -1917,15 +1936,18 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
             None if seen.is_some_and(|m| m.get(..UNTIL_CHANGED) != mark_of(d, &part).get(..UNTIL_CHANGED)) => Err(CHANGED.into()),
             None => d.remove(&part, false).map_err(Fail::from),
         };
-        if r.is_err() {
+        // Unless somebody has moved ours away or put another one in its place meanwhile. Theirs keeps the name then
+        if r.is_err() && ours(&old) {
             d.swap(&part, &old)?;
         }
         r
     };
     if let Err(e) = go() {
-        // Only our own, never what somebody else has
-        if d.stat(&part).is_ok_and(|s| stat_open(f).is_ok_and(|mine| mine.ino == s.ino)) {
+        // Only our own goes away. What somebody else has gets the best name that is free
+        if ours(&part) {
             let _ = d.remove(&part, false);
+        } else if d.stat(&part).is_ok() {
+            let _ = Used::new(d, true).and_then(|mut u| u.free(&old, |n| d.rename(&part, d, n)));
         }
         return Err(e);
     }

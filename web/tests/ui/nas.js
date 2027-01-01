@@ -17,12 +17,13 @@ const nas = {
 T.nas = nas;
 // Files: a test puts a function here that gets the request and returns the lines of the answer
 nas.files = () => [{ ok: false, text: 'There are no files in this test.' }];
-// The answer comes in pieces that end in the middle of a line, as from a real network. A number among the lines: so many ms without anything
-nas.lines = lines => {
+// The answer comes in pieces that end in the middle of a line, as from a real network. A number among the lines: so many ms without anything.
+// What the page has broken off does not come any more
+nas.lines = (lines, signal) => {
 	const text = l => (typeof l === 'string' ? l : JSON.stringify(l)) + '\n', pause = lines.findIndex(l => typeof l === 'number');
 	const pieces = all => { const b = new TextEncoder().encode(all.map(text).join('')), size = Math.max(7, Math.ceil(b.length / 9)); return Array.from({ length: Math.ceil(b.length / size) }, (_, i) => b.slice(i * size, (i + 1) * size)); };
 	const all = pause < 0 ? pieces(lines) : [...pieces(lines.slice(0, pause)), lines[pause], ...pieces(lines.slice(pause + 1))];
-	return new Response(new ReadableStream({ async pull(c) {
+	return new Response(new ReadableStream({ start(c) { signal?.addEventListener('abort', () => c.error(signal.reason)); }, async pull(c) {
 		if (typeof all[0] === 'number') await new Promise(done => setTimeout(done, all.shift()));
 		if (!all.length) return c.close();
 		c.enqueue(all.shift());
@@ -46,14 +47,18 @@ nas.restart = async time => {
 };
 // Downloads as in web/README.md: a test puts the answer here. null: a system without them. `load`: what was asked for, returns the answer
 nas.loads = null;
-nas.second = nas.stick = 200;
+nas.second = nas.stick = nas.tailscale = nas.repair = 200;
 nas.load = () => ({ ok: true, text: '' });
 window.fetch = async (url, o) => {
 	// `second`: the status of its script, 0 if the NAS does not answer
 	if (url.startsWith('/downloads-') && nas.second !== 200) { asked.push('second'); if (!nas.second) throw new TypeError('Failed to fetch'); return { ok: false, status: nas.second, text: async () => '' }; }
 	if (url.startsWith('/downloads-')) return { ok: true, status: 200, text: async () => 'const SECOND = ' + JSON.stringify(document.getElementById('second-css').textContent) + ';\n' + document.getElementById('second').textContent };
-	// What copies from a USB stick. `stick`: the status of its script, 0 if the NAS does not answer
-	if (url.startsWith('/stick-')) { asked.push('stick'); if (!nas.stick) throw new TypeError('Failed to fetch'); return { ok: nas.stick === 200, status: nas.stick, text: async () => 'const STICK = ' + JSON.stringify(document.getElementById('stick-css').textContent) + ';\n' + document.getElementById('stick').textContent }; }
+	// What copies from a USB stick, the window for Tailscale, and the steps for a broken disk. `stick`, `tailscale`, `repair`: the status of the script, 0 if the NAS does not answer
+	for (const [name, css, js] of [['stick', 'stick-css', 'stick'], ['tailscale', 'tailscale-css', 'tailscale-js'], ['repair', '', 'repair-js']]) if (url.startsWith('/' + name + '-')) {
+		asked.push(name);
+		if (!nas[name]) throw new TypeError('Failed to fetch');
+		return { ok: nas[name] === 200, status: nas[name], text: async () => 'const ' + name.toUpperCase() + ' = ' + JSON.stringify(document.getElementById(css)?.textContent || '') + ';\n' + document.getElementById(js).textContent };
+	}
 	const path = url.replace('/api/', '');
 	asked.push(path);
 	if (nas.slow) await new Promise(r => setTimeout(r, nas.slow));
@@ -65,7 +70,7 @@ window.fetch = async (url, o) => {
 	// Somebody has signed in again in another tab: this page has a cookie that counts, and an old token
 	if (nas.newer && ['do', 'files', 'logout'].includes(path) && o.headers?.['X-Feather-Token'] !== nas.hello.token) return { status: 403, ok: false, json: async () => ({ ok: false, text: 'This page is out of date. Load it again.' }) };
 	if (path === 'torrent') return { status: 200, ok: true, json: async () => nas.load({ do: 'file', name: o.body.name, to: o.headers['X-Feather-File'] }) };
-	if (path === 'files') return nas.lines(await nas.files(o.body, o.signal));
+	if (path === 'files') return nas.lines(await nas.files(o.body, o.signal), o.signal);
 	return { status: 200, ok: true, json: async () => {
 		if (path === 'login' && nas.wrong) return { ok: false, text: 'Name or password is wrong.' };
 		if (path === 'login') nas.out = false;

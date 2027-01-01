@@ -57,7 +57,8 @@ the dry run there.
   from cannot be found. Such a failure is neither an alert nor "healthy".
 - Expect that `boot-ctl good` goes on in the background: a minute later it may copy the version into an
   [empty second slot](docs/boot-design.md#the-second-copy). If a damaged one is there, it writes one sentence to
-  `/run/feather/notes/spare`.
+  `/run/feather/notes/spare`. If a disk in use has no copy of the system at all, it tries again, and says so in
+  `/run/feather/notes/start` if that fails.
 - Take **only** `trial=0` from `boot-ctl state` as confirmed. No answer means trial.
 - Find the disks with `boot-ctl bays`: `PORT DISK` for the two bays. Names of disks and "ATA" as vendor also fit eSATA
   disks, so nothing may use those to decide what to erase.

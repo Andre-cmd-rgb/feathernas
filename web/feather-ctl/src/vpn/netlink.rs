@@ -216,7 +216,7 @@ impl Route {
         self.0.talk(m).map(drop)
     }
 
-    fn addresses(&self, index: u32) -> io::Result<Vec<Ipv4Addr>> {
+    pub fn addresses(&self, index: u32) -> io::Result<Vec<Ipv4Addr>> {
         let all = self.0.talk(Msg::new(GETADDR, DUMP, &[libc::AF_INET as u8, 0, 0, 0, 0, 0, 0, 0]))?;
         let ours = all.iter().filter(|b| b.len() > 8 && u32::from_ne_bytes(number(&b[4..])) == index);
         Ok(ours.filter_map(|b| Attrs(&b[8..]).find(|(k, _)| *k == 2)).map(|(_, d)| Ipv4Addr::from(number::<4>(d))).collect())

@@ -29,6 +29,6 @@ fi
 sleep 2 # the partitions
 while [ -n "$($lib/usb-sticks new)" ]; do
 	by_itself || exit 0
-	if [ -e $run/healthy ] && [ -e /etc/feather/setup-done ] && mountpoint -q /srv/data && [ ! -e $run/alerts/readonly ]; then $lib/feather-ctl usb plugged; fi
+	if [ -e $run/healthy ] && [ -e /etc/feather/setup-done ] && { mountpoint -q /srv/data || mountpoint -q /srv/data2; } && [ ! -e $run/alerts/readonly ]; then $lib/feather-ctl usb plugged; fi
 	sleep 10
 done

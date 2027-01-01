@@ -2,6 +2,7 @@
 
 use crate::env::Env;
 use crate::files::{answer, is_it, seek_for};
+use feather_common::cmd::Cmd;
 use feather_common::files::{how, step, Ask, Name, Say, Talk, Word, GONE, TAKEN};
 use feather_common::kernel::no_umask;
 use std::collections::BTreeSet;
@@ -324,6 +325,13 @@ fn makes_and_renames() {
         assert_eq!(n.ask(&ask(Word::Folder, "Photos", p)).1.unwrap_err(), TAKEN, "{p}");
     }
     assert_eq!(n.ask(&ask(Word::Folder, "Photos", "gone/x")).1.unwrap_err(), GONE);
+    // The second of two separate disks is missing. Nobody has deleted the folders on it
+    assert!(n.ask(&ask(Word::Folder, "Second", "")).1.unwrap_err().contains("not ready yet"));
+    for (f, text) in [("etc/feather/data.conf", "uuid=a\nuuid2=b\n"), ("proc/self/mountinfo", "1 2 3 / /srv/data rw\n")] {
+        fs::create_dir_all(n.0.root.join(f).parent().unwrap()).unwrap();
+        fs::write(n.0.root.join(f), text).unwrap();
+    }
+    assert!(n.ask(&ask(Word::Folder, "Second", "")).1.unwrap_err().contains("missing or does not work"));
     assert_eq!(n.with_name(Word::Rename, "Photos", "a.txt", "SUB").unwrap_err(), TAKEN);
     assert_eq!(n.with_name(Word::Rename, "Photos", "a.txt", "a.txt").unwrap_err(), TAKEN);
     n.with_name(Word::Rename, "Photos", "a.txt", "A.txt").unwrap();
@@ -460,6 +468,26 @@ fn what_was_deleted() {
     symlink("/etc", n.at("Documents/Recycle bin")).unwrap();
     assert!(seen("Papers").is_empty());
     assert!(n.ask(&ask(Word::Deleted, "Nothing", "")).1.is_err());
+}
+
+/// A deep folder that was moved into another deep one, and then deleted. Its path is longer than the kernel takes
+#[test]
+fn a_very_deep_folder_among_what_was_deleted() {
+    use feather_common::kernel::Dir;
+    let n = Nas::new("deep");
+    let deep = "d".repeat(200);
+    let mut at = Dir::top(&n.at("Photos/Recycle bin")).unwrap();
+    for _ in 0..30 {
+        at.mkdir(deep.as_bytes(), 0o775).unwrap();
+        at = at.dir(deep.as_bytes()).unwrap();
+    }
+    drop(at);
+    for f in ["a", "m/a", "z/a"] {
+        n.put(&format!("Photos/Recycle bin/{f}"), "a");
+    }
+    let (v, r) = n.ask(&ask(Word::Deleted, "Photos", ""));
+    let names: BTreeSet<String> = v.iter().filter_map(|s| if let Say::Entry(e) = s { Some(String::from_utf8_lossy(&e.name).into_owned()) } else { None }).collect();
+    assert_eq!((r, names), (Ok(vec![]), ["a", "m", "z", &deep].map(String::from).into()));
 }
 
 /// The same name in other letters is a folder like any other. Beside a recycle bin, nothing new can get it
@@ -1203,6 +1231,73 @@ fn replace_loses_no_version() {
     assert!(late > 0 && late < 400, "the two never met: {late}");
 }
 
+/// The power can go at any moment of a replacement. So every name that a file has on the way is one that people see and understand
+#[test]
+fn a_replacement_has_no_hidden_names() {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let n = Nas::new("names");
+    n.put("Photos/sub/beach.jpg", "old");
+    let dir = std::ffi::CString::new(n.at("Photos/sub").as_os_str().as_bytes()).unwrap();
+    // SAFETY: `dir` ends with a zero byte, and nobody else has the new file.
+    let mut news = unsafe { fs::File::from_raw_fd(libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK)) };
+    // SAFETY: as above.
+    assert!(unsafe { libc::inotify_add_watch(news.as_raw_fd(), dir.as_ptr(), libc::IN_CREATE | libc::IN_MOVED_TO) } >= 0);
+    n.upload("Photos", "sub/beach.jpg", b"new", how::REPLACE).unwrap();
+    let mut b = [0; 4096];
+    let (size, mut at, mut names) = (news.read(&mut b).unwrap(), 0, vec![]);
+    // Each: 12 bytes, how long the name is with its zeros, the name
+    while at < size {
+        let len = u32::from_ne_bytes(b[at + 12..at + 16].try_into().unwrap()) as usize;
+        names.push(String::from_utf8_lossy(&b[at + 16..at + 16 + len]).trim_end_matches('\0').to_string());
+        at += 16 + len;
+    }
+    assert!(names.len() > 1 && names.iter().all(|n| n == "beach.jpg" || (n.starts_with("beach (") && n.ends_with(").jpg"))), "{names:?}");
+    assert_eq!(n.tree("Photos"), ["Recycle bin/", "Recycle bin/sub/", "Recycle bin/sub/beach.jpg", "sub/", "sub/beach.jpg"]);
+}
+
+/// The old one cannot go to the bin after all, and somebody has used its name meanwhile. Every version stays, with a name that people see
+#[test]
+fn a_replacement_that_ends_halfway_hides_nothing() {
+    let n = Nas::new("halfway");
+    let (doc, other, place) = (n.at("Photos/sub/doc"), n.at("Photos/sub/other"), n.at("Photos/Recycle bin/sub"));
+    let start = Instant::now();
+    let mut met = [0, 0];
+    for i in 0.. {
+        for p in ["Photos/sub", "Photos/Recycle bin"] {
+            let _ = fs::remove_dir_all(n.at(p));
+            fs::create_dir_all(n.at(p)).unwrap();
+        }
+        n.put("Photos/sub/doc", "old");
+        n.put("Photos/sub/other", "saved");
+        let (before, over, end) = (fs::metadata(&doc).unwrap().ino(), i % 2 == 1, AtomicBool::new(false));
+        let r = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !end.load(Relaxed) {
+                    if fs::metadata(&doc).is_ok_and(|m| m.ino() != before) {
+                        let _ = fs::remove_dir(&place);
+                        // Another one comes to this name, or the new one goes away
+                        let _ = if over { fs::rename(&other, &doc) } else { fs::rename(&doc, &other) };
+                        return;
+                    }
+                }
+            });
+            let r = n.upload("Photos", "sub/doc", b"sent", how::REPLACE);
+            end.store(true, Relaxed);
+            r
+        });
+        let all = n.tree("Photos");
+        let text: BTreeSet<String> = all.iter().filter(|f| !f.ends_with('/')).map(|f| n.text(&format!("Photos/{f}"))).collect();
+        assert!(all.iter().all(|f| ["Recycle bin/", "sub/", "sub/doc", "sub/doc (2)", "sub/other", "Recycle bin/sub/", "Recycle bin/sub/doc"].contains(&&**f)), "round {i}: {r:?} {all:?}");
+        assert!(text.contains("old") && (!over || text.contains("saved")) && (r.is_err() || over || text.contains("sent")), "round {i}: {r:?} {all:?} {text:?}");
+        met[over as usize] += r.is_err() as u32;
+        if met.iter().all(|m| *m >= 10) || start.elapsed() > Duration::from_secs(60) {
+            println!("{i} rounds, met {met:?}");
+            break;
+        }
+    }
+    assert!(met.iter().all(|m| *m > 0), "the two never met: {met:?}");
+}
+
 /// Without a bin the old one is gone for good. So it must be the one that the person was asked about
 #[test]
 fn replaces_only_what_was_there() {
@@ -1371,6 +1466,38 @@ fn the_bin_on_a_full_disk() {
     assert!(run(&["umount"], n.at("")));
     tried.unwrap();
     assert!(said.iter().all(|t| t == "There is not enough space on the disk."), "{said:?}");
+}
+
+/// The power goes as soon as the page has said that there is a new share. Its settings are on the disk then, so its folder has to be there as well.
+/// Needs root
+#[test]
+fn a_new_share_after_a_power_cut() {
+    let n = Nas::new("cut");
+    let root = &n.0.root;
+    let run = |args: &[&str]| std::process::Command::new(args[0]).args(&args[1..]).status().is_ok_and(|s| s.success());
+    let [disk, copy, data, again] = ["disk", "copy", "srv/data", "again"].map(|p| root.join(p).into_os_string().into_string().unwrap());
+    for d in ["again", "proc/self", "run/feather", "etc/feather"] {
+        fs::create_dir_all(root.join(d)).unwrap();
+    }
+    fs::File::create(&disk).unwrap().set_len(16 << 20).unwrap();
+    // By itself, the journal is written only after five minutes, so not while this runs
+    if !run(&["mkfs.ext4", "-q", "-F", &disk]) || !run(&["mount", "-o", "loop,commit=300", &disk, &data]) {
+        return println!("SKIPPED: cannot mount");
+    }
+    let synced = run(&["sync", "-f", &data]);
+    // SAFETY: no preconditions.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    fs::write(root.join("etc/passwd"), format!("feather-files:x:{uid}:{gid}::/:/bin/false\n")).unwrap();
+    fs::write(root.join("etc/group"), format!("feather-files:x:{gid}:\n")).unwrap();
+    fs::write(root.join("proc/self/mountinfo"), "20 1 9:1 / /srv/data rw,noatime - ext4 /dev/md0 rw\n").unwrap();
+    let said = Cmd::parse(&["share", "add", "New"]).and_then(|c| crate::ops::run(&n.0, &c, ""));
+    fs::copy(&disk, &copy).unwrap();
+    assert!(run(&["umount", &data]));
+    assert!(synced && said.as_ref().is_ok_and(|t| t.is_empty()), "{said:?}");
+    assert!(run(&["mount", "-o", "loop", &copy, &again]));
+    let m = fs::metadata(root.join("again/New")).map(|m| (m.is_dir(), m.mode() & 0o7777));
+    assert!(run(&["umount", &again]));
+    assert!(matches!(m, Ok((true, 0o770))), "{m:?}");
 }
 
 /// A disk of its own with 2 MB. Needs root
@@ -1630,6 +1757,116 @@ fn only_the_same_files_count() {
             assert_eq!(album_step(&n, step::CHECK, what), 2, "copy {copy}, {at}");
         }
     }
+}
+
+/// A torrent without a name has its files side by side. All of them are handed over, or Transmission's own ones must stay
+#[test]
+fn a_download_without_a_name() {
+    for copy in [false, true] {
+        let n = album("noname", copy);
+        let from = format!(".feather/torrents/open/files/{ALBUM}");
+        fs::remove_dir_all(n.at(&format!("{from}/Album"))).unwrap();
+        for f in ["1.txt", "2.txt", "sub/3.txt"] {
+            n.put(&format!("{from}/{f}"), "loaded");
+            fs::set_permissions(n.at(&format!("{from}/{f}")), fs::Permissions::from_mode(if copy { 0o666 } else { 0o664 })).unwrap();
+        }
+        let what = album_step(&n, step::MAKE, 0);
+        assert_eq!(album_step(&n, step::NAME, what), what);
+        assert_eq!(n.tree(&format!("Photos/In/{ALBUM}")), ["1.txt", "2.txt", "sub/", "sub/3.txt"]);
+        assert_eq!(album_step(&n, step::CHECK, what), 1);
+        fs::remove_file(n.at(&format!("Photos/In/{ALBUM}/1.txt"))).unwrap();
+        assert_eq!(album_step(&n, step::CHECK, what), 2);
+    }
+}
+
+/// As after a start: the disk is there, and the album is on the list
+fn on_the_list(n: &Nas, more: &str) {
+    for (f, text) in [("proc/self/mountinfo", "1 2 3 / /srv/data rw\n"), ("run/feather/x", "")] {
+        fs::create_dir_all(n.0.root.join(f).parent().unwrap()).unwrap();
+        fs::write(n.0.root.join(f), text).unwrap();
+    }
+    n.put(".feather/torrents/open/list", &format!(r#"{{"list":[{{"id":"{ALBUM}","share":"Photos","path":"In",{more}}}]}}"#));
+}
+
+/// The power fails while Transmission deletes its own files, at each step of that. Before, it moves them into a closed folder. The next
+/// start brings it to its end: nobody is asked, nothing is left, and the owner keeps all. Without a name, with one, and a single file
+#[test]
+fn deleted_by_half() {
+    let dir = format!(".feather/torrents/open/files/{ALBUM}");
+    let closed = format!("{dir}/Any__aB3xYz");
+    for (copy, files) in [&["1.txt", "2.txt", "sub/3.txt"][..], &["Album/1.txt", "Album/sub/2.txt"], &["film.mkv"]].into_iter().flat_map(|f| [(false, f), (true, f)]) {
+        let last = 2 * files.len() + 2;
+        for cut in 0..=last {
+            let n = album("half", copy);
+            fs::remove_dir_all(n.at(&format!("{dir}/Album"))).unwrap();
+            for f in files {
+                n.put(&format!("{dir}/{f}"), f);
+                fs::set_permissions(n.at(&format!("{dir}/{f}")), fs::Permissions::from_mode(if copy { 0o666 } else { 0o664 })).unwrap();
+            }
+            let what = album_step(&n, step::MAKE, 0);
+            album_step(&n, step::NAME, what);
+            let have = || n.tree("Photos/In").into_iter().map(|f| (n.text(&format!("Photos/In/{f}")), f)).collect::<Vec<_>>();
+            let before = have();
+            if cut > 0 {
+                fs::create_dir(n.at(&closed)).unwrap();
+                fs::set_permissions(n.at(&closed), fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            for f in files.iter().take(cut.saturating_sub(1)) {
+                fs::create_dir_all(n.at(&format!("{closed}/{f}")).parent().unwrap()).unwrap();
+                fs::rename(n.at(&format!("{dir}/{f}")), n.at(&format!("{closed}/{f}"))).unwrap();
+            }
+            for f in files.iter().take(cut.saturating_sub(1 + files.len())) {
+                fs::remove_file(n.at(&format!("{closed}/{f}"))).unwrap();
+            }
+            if cut == last {
+                fs::remove_dir_all(n.at(&closed)).unwrap();
+            }
+            on_the_list(&n, &format!(r#""stage":"ready","ino":{what}"#));
+            n.put(".feather/torrents/open/running", "yes\n");
+            crate::torrents::prepare(&n.0, "open").unwrap();
+            let why = format!("{files:?}, copy {copy}, step {cut}");
+            assert_eq!(album_step(&n, step::CHECK, what), 1, "{why}");
+            assert_eq!(n.has(&dir), cut == 0 || cut == last, "{why}");
+            assert_eq!(have(), before, "{why}");
+        }
+    }
+}
+
+/// Whatever Transmission takes gets all the way into the folder, also with as many folders in each other as the patch for it allows
+#[test]
+fn the_deepest_download() {
+    let patch = "../../parts/torrents/patches/transmission-feather/0006-not-too-many-folders-in-each-other.patch";
+    let patch = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(patch)).unwrap();
+    let most = patch.lines().filter(|l| l.starts_with('+')).find_map(|l| l.split("'/') > ").nth(1)?.trim_end_matches(')').parse().ok()).unwrap();
+    let n = album("deep", false);
+    let file = format!("Album/{}3.mp3", "a/".repeat(most));
+    n.put(&format!(".feather/torrents/open/files/{ALBUM}/{file}"), "deep");
+    on_the_list(&n, r#""stage":"loading""#);
+    let me = fs::metadata(&n.0.root).unwrap();
+    for f in ["passwd", "group"] {
+        fs::write(n.0.root.join("etc").join(f), format!("feather-files:x:{}:{}::/:/bin/false\n", if f == "group" { me.gid() } else { me.uid() }, me.gid())).unwrap();
+    }
+    crate::torrents::begin(&n.0).unwrap();
+    crate::torrents::run(&n.0, &feather_common::torrents::Do::Take { id: ALBUM.into() }).unwrap();
+    let list = n.text(".feather/torrents/open/list");
+    assert!(list.contains("\"taken\""), "{most} folders: {list}");
+    let what = album_step(&n, step::MAKE, 0);
+    album_step(&n, step::NAME, what);
+    assert_eq!((n.text(&format!("Photos/In/{file}")).as_str(), album_step(&n, step::CHECK, what)), ("deep", 1));
+}
+
+/// A large film goes to the other disk. Whoever asks hears in time that it goes on, or nobody would know how it has ended
+#[test]
+fn news_from_a_large_copy() {
+    let n = album("large", true);
+    let dir = n.at(&format!(".feather/torrents/open/files/{ALBUM}"));
+    fs::remove_dir_all(dir.join("Album")).unwrap();
+    // Nothing but a hole, which is copied as zeros
+    let film = fs::File::create(dir.join("film.mkv")).unwrap();
+    film.set_len(40 << 20).unwrap();
+    film.set_permissions(fs::Permissions::from_mode(0o666)).unwrap();
+    let (news, r) = n.ask(&Ask { flag: step::MAKE, number: 0, names: vec![ALBUM.into()], ..ask(Word::Place, "Photos", "In") });
+    assert_eq!((news.len(), r.is_ok()), (3, true), "one for each 16 MB");
 }
 
 /// What a hand-over has left behind when it broke off can be opened by everybody. What they put in there is not ours

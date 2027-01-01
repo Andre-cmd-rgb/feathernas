@@ -3,6 +3,71 @@
 What people who use or build featherNAS notice. The newest release is at the top. The files are on the
 [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases).
 
+## Next
+- **Reach the NAS from anywhere, with [Tailscale](docs/guide.md#from-anywhere-with-tailscale):** the page and your folders, without an open port in your router. Settings, Network, "Tailscale",
+  "Switch on", and sign in once. It is off until then, and nothing of it is loaded before. You need an account at Tailscale, which is another company and not ours. Not tried on a real NAS yet.
+- **A long upload goes on when you look at another tab.** If one file took more than an hour, the page was signed out meanwhile, and the files after it were not uploaded.
+- **A zip of a large folder arrives.** It broke off without a word if the page may not open a folder in it, if a file in it was being written, or with some
+  200,000 files and more. Now it is complete, and a text in it names what is missing or was changed meanwhile.
+- **"Try again" after an Undo that lost the connection** works. The page said "It is too late to undo this", although the Undo was still running, or everything
+  was back already.
+- **What you delete while a long list is still loading stays away.** It was deleted, but came back in the list.
+- **The page says why a fifth download at once does not begin.** The browser only showed a failed file with a number as its name.
+- **The page opens by the name of the NAS while it starts**, and says that it starts. Before, this only worked with its address.
+- **Signing in also works while very many devices ask for the page at once.**
+- **The button on the front answers within seconds,** whatever else is waiting for the NAS.
+- **A new shared folder is still there after a power cut** right behind it. Its name could be in the list, but not the folder on the disk.
+- **The list of deleted things opens** also with a very deep folder in the recycle bin.
+- **Opening disks with damaged files takes as long as the repair needs.** After ten minutes the page said that it had failed, and the files stayed
+  closed, although the repair went on. "Try again" for a disk says meanwhile that the NAS is busy, and holds up nothing else.
+- **Nothing stays behind under a hidden name** if "Replace" is interrupted, by somebody else or by a power cut. Such a file is beside the other one,
+  with a number behind its name.
+- **A download without a name of its own arrives complete.** Some torrents name only their files. Just one of these came into your folder, the page said
+  "ready", and the others were deleted. Now all of them come, in a folder that is called by the number of the torrent.
+- **One download no longer stops the page for all others.** If a tracker answered with letters of another country, all downloads were shown as waiting, and
+  finished ones did not get into their folder.
+- **Large downloads get to the other disk.** With two separate disks, the page gave up on a file of many gigabytes while it was still being copied, and copied it
+  again and again.
+- **An answer of the program of the downloads has about a minute.** So the page does not wait longer, also if that is very slow.
+- **Downloads can be switched off and on as often as you like.** After some times the page said that their program ends again and again, and waited for
+  15 minutes.
+- **The NAS says so if it cannot store that the key of your VPN is gone, or a new one.** The old one would be there again after a restart.
+- **A torrent with more than 50 folders in each other is refused at once.** It was loaded, never got into your folder, and kept the disks busy for ever.
+- **A new disk can start the NAS alone, also if the old one has a bad spot.** One sector that could not be read, even an unused one behind
+  the system, was enough to leave the new disk without a system, and only the log said so. Now it gets everything that can be read. If that is not
+  enough to start, the page says it, and the NAS tries again at each start.
+- **A new disk stays in the mirror also if the other one is slow.** If that one needed very long when the new one was put in, the next restart could leave the new
+  one out, although everything was on it, and the page asked for another new disk.
+- **The way back to QNAP's system stays when disks are replaced,** once featherNAS is in the flash memory. A new disk now gets the saved flash memory from the
+  other one. Until now it was gone after the second new disk.
+- **The way back never writes the flash memory of another NAS.** A disk from another NAS can bring the saved one of that NAS. `flash-ctl install` says so
+  before it replaces that one, and how to keep it.
+- **The repair in the flash memory also works after the settings were lost or forgotten.** `flash-ctl install` began the installation once more then.
+- `flash-ctl` refuses a build of your own if its name does not fit into the flash memory, and a new build with such a name stops at once.
+- After an update that did not start, the page also says that it may have been a power cut.
+- **A program that moves a part of a large file to another place in the same file gets the right content.** If the NAS did this copy by itself, and the old and the
+  new place overlapped, some parts of the new place were wrong. Copies from one file to another, as the Explorer makes them, did not have this.
+- **A USB stick with some kinds of damage no longer stops all copies from sticks** until the next restart.
+- **An encrypted connection stays when somebody else uses the same file.** Some PCs ended it then.
+- **Copying a file on the NAS says so if the disk is full.** When the NAS makes such a copy by itself, it could say "done" although the end of the file was missing.
+- **"Keep my files" says how the old folders come back.** If the settings are gone, the NAS does not know any more which folders were shared. The setup said
+  "Make your first folder", as if nothing were there. Now it asks for the names that they had.
+- **The page says what to do when the fan does not turn,** and the drawing of the NAS shows the red light that the real one has. It only said "The fan does not answer", in yellow.
+- **More messages say what to do next:** when file sharing does not run, when the settings cannot be stored, and when the firewall or the new version has a problem.
+- **"Install" and "Go back" say that copies which are running will stop,** as "Restart" does.
+- **No cut words in the buttons of a window on a phone,** for example "Go back and restart".
+- **The setup says that a setup code is only for those who can log in by SSH.** A published version has no such login: there it is the button on the front.
+- **Two separate disks no longer need each other.** If the first one was missing or dead, nobody could open the folders on the second one either. Now the folders on the disk
+  that works stay open, the page says which disk is missing and which folders were on it, and a new disk can take its place. Only the new one is erased.
+- **After a dead disk of "Big", or of a NAS with one disk, the page Disks offers to begin again** with the disks that are in the NAS. Before, nothing did. The shared
+  folders come back empty, for the same people. So does a folder that was on one of two separate disks.
+- **An old disk that was replaced can be looked at again.** Put in alone, the page Disks offers to open its files, and its shared folders work at once. Nothing on it is changed before.
+- **The page Disks shows the steps also when a disk is there but damaged.** One of two separate disks that could not be opened looked healthy there, and only Home had the message.
+- **"Looking for disks" ends.** With a dead disk in the NAS, the page could go on saying it until something was plugged in or out.
+- **A message about an old disk beeps once.** "This disk has settings and files of its own" and two others beeped again after each change on the page.
+- **The guide has a way for a NAS without any disk of its own left,** while QTS is still in its flash memory: "New disks, and nothing on them". Nobody has tried it on a real NAS yet.
+- **The guide gets the newest published version by itself,** and a try that did not work is not in the way of the next one. It named a version that was not published.
+
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.
 

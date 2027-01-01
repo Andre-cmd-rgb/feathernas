@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Looks for new versions of everything the image is made of and writes them into the working tree.
+"""Looks for new versions of everything that the image and the part for Tailscale are made of and writes them into the working tree.
 
   upstream.py OUTDIR      OUTDIR/upstream.patch (empty = nothing new), OUTDIR/body.md, OUTDIR/title
 
@@ -8,16 +8,22 @@ Only official sources. Signatures are checked with the keys in .github/keys, and
 here count. The newest version is always downloaded and checked, also when we have it already: then our
 own pinned checksum must match, otherwise this stops with an error.
 
-Nothing found on the internet is ever run, and nothing but version numbers and checksums of a strict
-form gets into a file. Needs gpg, xz and, for Debian's signature, debian-archive-keyring.
+Nothing found on the internet is ever run, but for one thing: Go itself, with the checksum from go.dev, has to say which
+other modules belong to a new Tailscale. Nothing but version numbers and checksums of a strict form gets into a file.
+Needs gpg, xz and, for Debian's signature, debian-archive-keyring.
 """
+import base64
 import hashlib
+import io
 import json
 import lzma
 import os
+import platform
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.request
 
@@ -266,12 +272,90 @@ def rust():
         rows.append(("Rust (compiler)", have, "newest", "rustup checks what it downloads"))
 
 
+TAILSCALE = "parts/tailscale"
+# Go's archives: for a PC and for an ARM computer that builds, and Go's own source, which each release has to offer -> where build.sh has the checksum
+GO_FILES = {"linux-amd64": r"(\bhost=amd64 GO_SHA256=)", "linux-arm64": r"(\bhost=arm64 GO_SHA256=)", "src": r"(\bGO_SRC_SHA256=)"}
+
+
+def go_for(need):
+    """Go is only there to build the part for Tailscale. So it stays in its series, for example 1.27, until Tailscale needs a later one or until go.dev
+    has no corrections for it any more -> the archive for this computer"""
+    file = f"{TAILSCALE}/build.sh"
+    have, pinned = one(file, r"^GO=([0-9.]+)"), {kind: one(file, place + "([0-9a-f]{64})")[1] for kind, place in GO_FILES.items()}
+    listed = {r["version"].removeprefix("go"): r["files"] for r in json.loads(get("https://go.dev/dl/?mode=json")) if r["stable"]}
+    listed = {v: files for v, files in listed.items() if VERSION.fullmatch(v)}
+    series = min((order(v)[:2] for v in listed if order(v)[:2] >= max(order(have)[:2], order(need)[:2])), default=None)
+    new = newest(v for v in listed if order(v)[:2] == series)
+    if not new or order(new) < max(order(have), order(need)):
+        stop(f"go.dev has no Go for us: have {have}, Tailscale needs {need}, listed are {', '.join(listed)}")
+    data, sums = {}, {}
+    for kind in pinned:
+        name = f"go{new}.{kind}.tar.gz"
+        sums[kind] = next((f["sha256"] for f in listed[new] if f["filename"] == name), "")
+        data[kind] = get(f"https://go.dev/dl/{name}")
+        if hashlib.sha256(data[kind]).hexdigest() != sums[kind]:
+            stop(f"{name} does not have the checksum that go.dev publishes")
+        if new == have and pinned[kind] != sums[kind]:
+            stop(f"{name}: OUR PINNED CHECKSUM IS NOT THE OFFICIAL ONE. Ours {pinned[kind]}, official {sums[kind]}")
+    if result("Go", have, new, pinned["src"], sums["src"], "Checksums from go.dev", f"https://go.dev/doc/devel/release#go{new}"):
+        replace(file, r"^(GO=)[0-9.]+", new)
+        for kind, place in GO_FILES.items():
+            replace(file, place + "[0-9a-f]{64}", sums[kind])
+        replace(f"{TAILSCALE}/go.mod", r"^(go )[0-9.]+$", new)
+    return data["linux-arm64" if platform.machine() == "aarch64" else "linux-amd64"]
+
+
+def tailscale():
+    """Only versions whose second number is even are for everybody. The others are Tailscale's own trials"""
+    have = one(f"{TAILSCALE}/go.mod", r"^(?:require |\t)tailscale\.com v([0-9.]+)$")
+    proxy = "https://proxy.golang.org/tailscale.com/@v"
+    new = newest(v[1:] for v in get(f"{proxy}/list").decode().split() if re.fullmatch(r"v1\.\d*[02468]\.\d+", v))
+    if not new:
+        stop("Go's list of modules has no stable version of Tailscale")
+    need = re.search(r"^go ([0-9.]+)$", get(f"{proxy}/v{new}.mod").decode(), re.M)
+    if not need:
+        stop(f"Tailscale {new} does not say which Go it needs")
+    go = go_for(need[1])
+    line = lambda v, text: re.findall(rf"^tailscale\.com v{re.escape(v)} h1:([A-Za-z0-9+/]{{43}}=)$", text, re.M)
+    pinned, official = line(have, read(f"{TAILSCALE}/go.sum")), line(new, get(f"https://sum.golang.org/lookup/tailscale.com@v{new}").decode())
+    if len(pinned) != 1 or len(official) != 1:
+        stop(f"Tailscale: no checksum of {have} in go.sum, or none of {new} in Go's public list")
+    if result("Tailscale", have, new, *(base64.b64decode(x[0]).hex() for x in (pinned, official)), "In Go's public list of checksums, with every module that it needs",
+              f"https://github.com/tailscale/tailscale/releases/tag/v{new}"):
+        modules(new, go)
+        if line(new, read(f"{TAILSCALE}/go.sum")) != official:
+            stop(f"Tailscale {new}: what Go has put into go.sum is not what its public list says")
+
+
+def modules(version, go):
+    """go.mod and go.sum for this Tailscale. Go compares each module with its public list of checksums and runs nothing of what it loads"""
+    with tempfile.TemporaryDirectory() as d:
+        with tarfile.open(fileobj=io.BytesIO(go)) as t:
+            t.extractall(d, filter="data")
+        shutil.copytree(os.path.join(REPO, TAILSCALE), f"{d}/part")
+        env = {**os.environ, "HOME": d, "GOPATH": f"{d}/path", "GOCACHE": f"{d}/cache", "GOENV": "off", "GOFLAGS": "-mod=mod -modcacherw", "GOTOOLCHAIN": "local",
+               "GOPROXY": "https://proxy.golang.org", "GOSUMDB": "sum.golang.org", "GOWORK": "off", "CGO_ENABLED": "0"}
+        for args in (["get", f"tailscale.com@v{version}"], ["mod", "tidy"]):
+            r = subprocess.run([f"{d}/go/bin/go", *args], cwd=f"{d}/part", env=env, capture_output=True, text=True)
+            if r.returncode:
+                stop(f"Tailscale {version}: go {' '.join(args)}: {r.stderr[-500:]}")
+        for name, form in (("go.mod", r"go [0-9.]+|(require )?\t?[\w.~/-]+ v[\w.+-]+( // indirect)?"), ("go.sum", r"[\w.~/-]+ v[\w.+-]+(/go\.mod)? h1:[A-Za-z0-9+/]{43}=")):
+            with open(f"{d}/part/{name}", encoding="utf-8") as f:
+                text = f.read()
+            old = set(read(f"{TAILSCALE}/{name}").splitlines())
+            strange = [x for x in text.splitlines() if x not in old and not re.fullmatch(form, x, re.A)]
+            if strange:
+                stop(f"Tailscale {version}: a strange line for {name}: {strange[0][:200]}")
+            with open(os.path.join(REPO, TAILSCALE, name), "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+
+
 def main():
     out = sys.argv[1]
     os.makedirs(out, exist_ok=True)
-    for check in (linux, buildroot, ksmbd_tools, monocypher, wsdd2, rust):
+    for check in (linux, buildroot, ksmbd_tools, monocypher, wsdd2, rust, tailscale):
         check()
-    diff = subprocess.run(["git", "-c", f"safe.directory={REPO}", "-C", REPO, "diff", "--no-ext-diff", "--", "rootfs", ".github/tools.env"],
+    diff = subprocess.run(["git", "-c", f"safe.directory={REPO}", "-C", REPO, "diff", "--no-ext-diff", "--", "rootfs", ".github/tools.env", TAILSCALE],
                           check=True, capture_output=True).stdout
     changed = [f"{n} {new.strip('*')}" for n, _, new, _ in rows if new.startswith("**")]
     body = ["New versions of parts of featherNAS, found by the weekly check. Nothing is released by merging this.", "",

@@ -988,7 +988,7 @@ code i { margin: 0 .1em; font-style: normal; }
   dialog > .head { padding-top: 1.4rem; }
   dialog::before { content: ""; position: absolute; top: .5rem; left: 50%; width: 2.4rem; height: .28rem; translate: -50%; border-radius: 9px; background: color-mix(in srgb, var(--edge) 50%, transparent); }
   .foot { padding-bottom: calc(1rem + env(safe-area-inset-bottom)); }
-  dialog .foot .btn:not(.bad) { flex: 1; }
+  dialog .foot .btn:not(.bad) { flex-grow: 1; }
   .menu { inset: auto .6rem calc(.6rem + env(safe-area-inset-bottom)); margin: 0; width: auto; max-width: none; padding: 1.1rem .5rem .5rem; border-radius: 1rem; }
   dialog.menu::backdrop { background: color-mix(in srgb, var(--night) var(--veil), transparent); }
   .input .btn { min-height: 2.3rem; }

@@ -55,7 +55,11 @@ async function test() {
 	await say(['Disk 2 (serial number ending in 1A2B) stopped working on 24 December. Replace it, or try it again.'], []); await wait(1000);
 	ok($('h1').textContent === 'Disk 2 (serial number ending in 1A2B) stopped working on 24 December' && /only one copy/.test($('.top').innerText), 'one message for a disk that failed, not two', $('.top').innerText);
 	// Home leads to the steps. To try it again is the second best, so it is offered only there
-	sent.length = 0; ok(!by('Try again') && $('.top a.btn')?.textContent === 'Disks', 'Home leads to the page that says what to do', $('.top').innerText); $('.top a.btn').click(); await wait(300);
+	sent.length = 0; ok(!by('Try again') && $('.top a.btn')?.textContent === 'Disks', 'Home leads to the page that says what to do', $('.top').innerText); // The steps are a script of their own. Without an answer for it, the page says so, and the next time it asks again
+	nas.repair = 0; $('.top a.btn').click(); await wait(300);
+	ok(/What to do now/.test($('main').innerText) && /does not answer/.test($('main').innerText) && by('Load the page again') && !by('Try the old disk again'), 'without an answer for the script of the steps it says so', $('main').innerText.slice(0, 600));
+	nas.repair = 404; await go('home'); await go('disks'); await wait(300); ok(/before an update/.test($('main').innerText) && by('Load the page again'), 'and if the NAS has another version by now', $('main').innerText.slice(0, 600));
+	nas.repair = 200; await go('home'); await go('disks'); await wait(300);
 	by('Try the old disk again').click(); await wait(50);
 	ok(!sent.includes('disks retry') && /has failed once\. It is safer to replace it\./.test($('dialog').textContent), 'trying it again warns first');
 	key('Escape'); await wait(100);

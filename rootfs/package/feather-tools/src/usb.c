@@ -1032,7 +1032,7 @@ static const uint8_t *ntfs_attribute(const uint8_t *rec, size_t size, uint32_t t
 {
 	for (size_t at = le16(rec + 20); at + 64 <= size && le32(rec + at) != 0xffffffff;) {
 		uint32_t len = le32(rec + at + 4);
-		if (len < 24 || at + len > size) return NULL;
+		if (len < 24 || len > size - at) return NULL; // not "at + len": that can be too large for 32 bits
 		if (le32(rec + at) == type) return rec + at;
 		at += len;
 	}

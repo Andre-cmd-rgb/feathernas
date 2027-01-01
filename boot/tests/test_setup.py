@@ -9,6 +9,7 @@
 The chip begins as in stage 1: a made-up U-Boot, its settings by pc/mkenv.py, a kernel that stands for QTS. Between the steps the NAS
 restarts, and flash_model.py says what U-Boot starts.
 """
+import hashlib
 import os
 import random
 import re
@@ -20,6 +21,7 @@ import tempfile
 import test_copies as C
 from test_copies import BLOCK, HOW, F, L, M, check, each
 import mkenv
+import mkimage
 import uboot_emu as E
 
 DISK_WORDS = {"FN1+": "FN1-", "FN2+": "FN2-"}
@@ -158,7 +160,26 @@ def refusals():
             c[at] ^= 1
             n.put("chip", bytes(c))
         return f
+    def named(version):
+        """a build of one's own with this name"""
+        body = IMAGE[64:]
+        img = mkimage.header(body, "feathernas-" + version, 1) + body
+
+        def f(n):
+            for d in n.disks:
+                n.on_disk(d, "SLOT_a", img)
+            n.put("etc/feather-release", f"VERSION={version}\n")
+        return f
     nothing("one disk only", lambda n: None, "both disks", disks=1)
+    # The flash memory knows a version by its name only. With one that does not come back from there, each start from it would count as a failure
+    nothing("a version with a name that does not fit", named("2026.12.26.1380-mine2"), "longer than 20 characters")
+    nothing("a version with other characters in its name", named("2026.12.26_mine"), "letters, digits, dots and lines")
+    for version in ("2026.12.26.1380-mine", "2026.12.26.1380", "2026.12.26"):
+        n = Nas()
+        n.boot(days=4)
+        named(version)(n)
+        check("the version %s can be installed" % version, (n.step(), "NO    " in n.out), ("save", False))
+        n.close()
     nothing("a disk without a marker", lambda n: n.on_disk("sdb", "FLAG_a", bytes(512)), "both disks")
     nothing("a wrong byte in the copy on one disk", lambda n: n.on_disk("sdb", "SLOT_a", IMAGE[:3000] + b"?" + IMAGE[3001:]), "both disks")
     nothing("only two days", lambda n: None, "3 days", days=2)
@@ -310,6 +331,205 @@ def both_damaged(snap):
     n.close()
 
 
+HERE, THERE = M.HERE, M.THERE
+ANOTHER, NOBODY = "READ THIS FIRST. The saved flash memory of ANOTHER NAS lies on the disk ", "READ THIS FIRST. Nobody can tell"
+
+
+def save_on(n, d, chip):
+    n.on_disk(d, "SAVED", chip)
+    n.on_disk(d, "SAVED_HEAD", (L["SAVED_MAGIC"] + "\nsha256=" + hashlib.sha256(chip).hexdigest() + "\n").encode().ljust(512, b"\0"))
+
+
+def saved_on(n, d):
+    """what is saved on this disk, or None if it does not say that it is complete"""
+    with open(f"{n.t}/dev/{d}", "rb") as f:
+        f.seek((C.AREA + int(L["SAVED"])) * 512)
+        chip = f.read(F.SIZE)
+    return chip if n.disk(d, "SAVED_HEAD").startswith((L["SAVED_MAGIC"] + "\nsha256=" + hashlib.sha256(chip).hexdigest() + "\n").encode()) else None
+
+
+def watch_memory(n):
+    """from now on n.peak() is the most that /run/feather has held, in MB"""
+    os.rename(n.t + "/bb", n.t + "/bb.real")
+    n.put("bb", f"#!/bin/sh\ndu -sk {n.t}/run/feather 2> /dev/null >> {n.t}/held\nexec {n.t}/bb.real \"$@\"\n", 0o755)
+    n.peak = lambda: max(int(x.split()[0]) for x in n.read("held").splitlines()) / 1024
+
+
+def later_on(before, address, saved):
+    """long after the installation, in a NAS with this address. saved: disk -> the flash memory that is saved there"""
+    n = restored(before["back"])
+    n.put("chip", M.unit(n.flash(), address, env=F.make_env))
+    for d in n.disks:
+        n.on_disk(d, "SAVED_HEAD", bytes(512))
+    for d, chip in saved.items():
+        save_on(n, d, chip)
+    return n
+
+
+def strangers(before):
+    """a disk that comes from another NAS has the saved flash memory of that one"""
+    mine, other = M.unit(OLD, HERE), M.unit(OLD, THERE, 77)
+    for name, on in (("on the second disk", ("sdb",)), ("on the first disk", ("sda",)), ("on both", ("sda", "sdb"))):
+        n = Nas(mine)
+        n.boot(days=4)
+        for d in on:
+            save_on(n, d, other)
+        check("the flash memory of another NAS is saved %s: look says so, for each, without the address" % name, (n.tool("install"), "(save)" in n.out, [d for d in n.disks if ANOTHER + d in n.out], THERE in n.out), (0, True, list(on), False))
+        check("  and nothing was written", ([saved_on(n, d) == other for d in on], n.writes()), ([True] * len(on), []))
+        check("  the command that it names gives all of it", (n.run(["sh", "-c", f"busybox sh {n.t}/lib/boot-ctl saved from {on[0]} > {n.t}/got"]), n.read("got") == other), (0, True))
+        check("  then both disks have the one of this NAS", (n.tool("install", "--write"), ANOTHER in n.out, [saved_on(n, d) == mine for d in n.disks], n.step(), ANOTHER in n.out), (0, True, [True] * 2, "test", False))
+        n.close()
+    n = Nas(mine)
+    n.boot(days=4)
+    save_on(n, "sda", other), save_on(n, "sdb", mine)
+    n.put("chip", M.unit(mine, HERE, 5))         # QNAP's system has run since, and has changed its settings
+    check("the one of this NAS is on the other disk: that one goes on both", (n.step(), n.tool("install", "--write"), [saved_on(n, d) == mine for d in n.disks]), ("save", 0, [True] * 2))
+    n.close()
+
+    def complete(address, **saved):
+        return later_on(before, address, saved)
+    for on in ({"sda": other, "sdb": mine}, {"sda": mine, "sdb": other}):
+        n = complete(HERE, **on)
+        check("the way back, %s has the one of another NAS: every byte is as it was in this one" % [d for d in on if on[d] == other][0], (n.tool("back", "--write"), n.flash() == mine, n.boot()), (0, True, "disk"))
+        n.close()
+    n = complete(HERE, sda=other, sdb=other)
+    was = n.flash()
+    check("  both have the one of another NAS: no way back, and nothing is written", (n.tool("back"), n.tool("back", "--write"), "is on none of the disks" in n.out, n.writes(), n.flash() == was), (1, 1, True, [], True))
+    n.close()
+
+    # U-Boot does not know the address. Then QNAP's settings have to say it
+    nameless = M.unit(OLD, "")
+    for name, address, chip in (("U-Boot knows no address", "", nameless), ("U-Boot has only the address that it makes up", "00:50:43:00:00:00", OLD)):
+        n = complete(address, sda=other, sdb=chip)
+        check(name + ", but QNAP's settings are the same: the way back is as always, and takes the right one", (n.tool("back"), NOBODY in n.out, n.tool("back", "--write"), n.flash() == chip), (0, False, 0, True))
+        n.close()
+    later = M.unit(nameless, "", 5)
+    n = complete("", sda=later, sdb=later)
+    was = n.flash()
+    check("  they are not the same: look says that nobody can tell", (n.tool("back"), NOBODY in n.out and "sda" in n.out, n.writes(), n.flash() == was), (0, True, [], True))
+    want = later[:0xC0000] + was[0xC0000:0x200000] + later[0x200000:]
+    check("  --write says it too, and goes on. QNAP's settings stay as they are", (n.tool("back", "--write"), NOBODY in n.out, n.flash() == want), (0, True, True))
+    n.close()
+    n = complete("", sda=later, sdb=nameless)
+    check("  the other disk has one that is certain: it takes that one, and has no doubt", (n.tool("back", "--write"), NOBODY in n.out, n.flash() == nameless), (0, False, True))
+    n.close()
+    n = Nas(nameless)
+    n.boot(days=4)
+    save_on(n, "sda", later)
+    check("  before the installation: nobody can tell, so nothing goes over it", (n.step(), NOBODY in n.out, n.tool("install", "--write"), saved_on(n, "sda") == later), ("save", True, 0, True))
+    check("  but the other disk gets what is in the NAS now", (saved_on(n, "sdb") == nameless, n.step(), NOBODY in n.out), (True, "test", False))
+    save_on(n, "sdb", later)
+    n.put("chip", M.unit(nameless, "", env=F.make_env))
+    check("  both are in doubt: it says so again with the step that takes QNAP's system away", (n.step(), NOBODY in n.out and "sda sdb" in n.out), ("copy2", True))
+    n.close()
+
+
+def replaced(before):
+    """a disk dies and a new one comes, and some years later the same with the other disk"""
+    mine, other, nameless = M.unit(OLD, HERE), M.unit(OLD, THERE, 77), M.unit(OLD, "")
+
+    def new(n, d, saved=None):
+        os.truncate(f"{n.t}/dev/{d}", 0)
+        os.truncate(f"{n.t}/dev/{d}", (C.AREA + int(L["AREA_SECTORS"])) * 512)
+        if saved:
+            save_on(n, d, saved)
+    n = later_on(before, HERE, {"sda": mine, "sdb": mine})
+    for d in ("sdb", "sda"):
+        new(n, d)
+        check("%s is new: it gets the saved flash memory of this NAS with its copy of the system" % d, (n.ctl("disk", d), saved_on(n, d) == mine, n.ctl("armed"), d + " " in n.out), (0, True, 0, True))
+    check("  both disks are new, and the way back is still there: every byte is as before", (n.tool("back", "--write"), n.flash() == mine, n.boot()), (0, True, "disk"))
+    n.close()
+    wrong = bytearray(mine)
+    wrong[9000000] ^= 1
+    for name, address, here, there, want in (("the new disk has the one of another NAS: it gets ours, and the log says so", HERE, mine, other, mine),
+                                             ("the new disk has one of this NAS already: that stays", HERE, mine, M.unit(mine, HERE, 5), M.unit(mine, HERE, 5)),
+                                             ("the old disk has only the one of another NAS: that does not go on", HERE, other, None, None),
+                                             ("the old disk has none", HERE, None, other, other),
+                                             ("nobody can tell whose it is: a new disk gets it all the same", "", M.unit(nameless, "", 5), None, M.unit(nameless, "", 5)),
+                                             ("nobody can tell about the one on the new disk: it stays", "", nameless, M.unit(nameless, "", 5), M.unit(nameless, "", 5))):
+        n = later_on(before, address, {"sda": here} if here else {})
+        new(n, "sdb", there)
+        check(name, (n.ctl("disk", "sdb"), saved_on(n, "sdb") == want, "another NAS" in n.out, n.ctl("armed"), "sdb " in n.out), (0, True, here == mine and there == other, 0, True))
+        n.close()
+    for there in (None, other):
+        n = later_on(before, HERE, {"sda": mine})
+        n.on_disk("sda", "SAVED", bytes(wrong))
+        new(n, "sdb", there)
+        check("one wrong byte in it on the old disk: it goes nowhere, and the new disk%s can start the NAS" % (" keeps what it has and" if there else ""), (n.ctl("disk", "sdb"), saved_on(n, "sdb") == there, n.ctl("armed"), "sdb " in n.out), (0, True, 0, True))
+        n.close()
+    n = later_on(before, HERE, {"sda": mine})
+    new(n, "sdb")
+    watch_memory(n)
+    check("it goes over in pieces: /run never holds all of it", (n.ctl("disk", "sdb"), saved_on(n, "sdb") == mine, n.peak() < 4), (0, True, True))
+    n.close()
+
+
+def memory(before):
+    """/run has 64 MB for everything: also for an update that is on its way, and for the settings"""
+    for step in ("save", "back"):
+        n = restored(before[step])
+        watch_memory(n)
+        check("%s: one copy of the flash memory at a time, and no more" % step, (n.tool(*(("back", "--write") if step == "back" else write(step))), 16 <= n.peak() < 19), (0, True))
+        print("      %.1f MB" % n.peak(), flush=True)
+        n.close()
+
+
+def forgotten(before):
+    """the settings are gone, and with them what flash-ctl remembers: somebody has begun from nothing, or they were lost. In the middle of the installation too"""
+    def lost(step, then=(), broken=(), disks=2):
+        """just before this step, or after it. broken: these copies have got a wrong bit"""
+        n = restored(before[step])
+        if disks == 1:
+            n.disks = ["sdb"]
+            shutil.rmtree(n.t + "/sys/block/sda")
+        if then:
+            assert n.tool(*write(then)) == 0, n.out
+            n.power()
+        for f in ("etc/feather/boot-flash", "stored"):
+            os.unlink(f"{n.t}/{f}")
+        chip = bytearray(n.flash())
+        for i in broken:
+            chip[F.COPY[i] + 300000] ^= 1
+        n.put("chip", bytes(chip))
+        return n
+
+    def ends_well(n):
+        """both copies, and everything else is as after every installation"""
+        ok = n.ctl("spare") == 0 and [M.system(n.flash(), i) for i in (1, 2)] == ["ours", "ours"] and n.step() == "" and "Complete" in n.out
+        ok = ok and n.boot() in ("copy 1", "copy 2") and n.flash()[:F.ENV] == OLD[:F.ENV] and n.flash()[0xC0000:0x200000] == OLD[0xC0000:0x200000]
+        return ok and n.tool("back", "--write") == 0 and n.flash() == OLD
+    for name, step, then, runs in (("after copy 2 was written, before the restart", "copy2", "copy2", "copy 2"), ("while copy 2 runs, and copy 1 was never written", "wrong", "", "copy 2"),
+                                   ("with the wrong byte in copy 1, before the restart", "wrong", "wrong", "copy 2"), ("with the wrong byte in copy 1, while copy 2 runs", "right", "", "copy 2"),
+                                   ("with copy 1 right, before its trial", "right", "right", "copy 1"), ("at the end", "back", "", "copy 1")):
+        n = lost(step, then)
+        half = M.system(n.flash(), 1) != "ours"
+        check("the settings are lost %s: it starts, and nobody has to do anything" % name, (n.boot(), n.step()), (runs, ""))
+        check("  it says what is not complete yet, and that goes by itself", ("copy 1 is not complete" in n.out, ends_well(n)), (half, True))
+        n.close()
+    for name, step, then, broken, disks in (("with copy 2 damaged and copy 1 never written", "copy2", "copy2", (2,), 2), ("with copy 2 damaged and the wrong byte in copy 1", "right", "", (2,), 2),
+                                            ("at the end, with both copies damaged", "back", "", (1, 2), 2), ("at the end, with both copies damaged and one disk", "back", "", (1, 2), 1)):
+        n = lost(step, then, broken, disks)
+        check("the settings are lost %s: a disk starts, and the next step is the repair" % name, (n.boot(), n.step()), ("disk", "repair"))
+        k = snapshot(n)
+        check("  then copy 2 starts, and the rest goes by itself", (n.tool("install", "--write"), n.boot(), ends_well(n)), (0, "copy 2", True))
+        n.close()
+        for at in range(1, 40):
+            n = restored(k)
+            if disks == 1:
+                n.disks = ["sdb"]
+                shutil.rmtree(n.t + "/sys/block/sda")
+            n.power(at, HOW[at % len(HOW)])
+            off = n.tool("install", "--write") == "off"
+            n.power()
+            if off:
+                check("  a power cut in that, write %d" % at, (n.boot(power=True) in ("disk", "copy 2"), n.tool("install", "--write"), n.boot(), ends_well(n)), (True, 0, "copy 2", True), quiet=True)
+            n.close()
+            if not off:
+                break
+        check("  %d power cuts in that" % (at - 1), at > 3)
+        shutil.rmtree(k[0])
+
+
 def snapshot(n):
     """files of the NAS as they are now"""
     to = tempfile.mkdtemp(prefix="feather-setup-")
@@ -354,7 +574,7 @@ def cut(snap, step, k, how):
         if n.flash()[:F.ENV] != OLD[:F.ENV] or n.flash()[0xC0000:0x200000] != OLD[0xC0000:0x200000]:
             return "something else was written", (step, k, how)
         if what == "qts":                       # its settings were cut: write them again under QTS, as in stage 1
-            return "", ""
+            return "", "qts", k
         if step == "back":
             if n.tool(*words) != 0 or n.flash() != OLD:
                 return "the way back does not go on", (k, how, n.out)
@@ -387,8 +607,12 @@ def cuts(before):
         if QUICK:
             hows = ("erase: random", "half written", "written")
         todo = [(before[step], step, k, how) for k in ks for how in hows]
-        bad = [r for r in each(cut, todo) if r[0]]
+        got = each(cut, todo)
+        bad = [r for r in got if r[0]]
         check("%d power cuts in step %s, %d writes: something always starts, and it goes on" % (len(todo), step, w), bad[:2], [])
+        # docs/flash-memory.md says so, under "Before you begin"
+        check("  QNAP's system starts %s" % ("only if the last write was cut, the one of U-Boot's settings" if step in ("env", "back") else "after none of them"),
+              {r[2] for r in got if r[1] == "qts"}, {w} if step in ("env", "back") else set())
 
 
 def one_place():
@@ -428,7 +652,11 @@ if __name__ == "__main__":
     functions()
     refusals()
     before = walk()
+    strangers(before)
+    replaced(before)
+    memory(before)
     both_damaged(before["back"])
+    forgotten(before)
     crashes(before)
     cuts(before)
     for snap in before.values():

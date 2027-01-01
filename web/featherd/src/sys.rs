@@ -129,7 +129,7 @@ impl Sys {
         }
     }
 
-    fn read(&self, abs: &str) -> String {
+    pub fn read(&self, abs: &str) -> String {
         read_small(&self.root.join(abs), 256 * 1024).unwrap_or_default()
     }
 

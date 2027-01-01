@@ -66,13 +66,31 @@ on the NAS yet. The price: a mistake in ksmbd is a mistake in the kernel, so its
 keep its old rights, and new rules for a large folder would take long and could stop half-way. With a list in our settings, an older version
 or a lost setting would leave private folders open. This way they are closed then.
 
+## From outside
+**No open port.** The page has no encryption and the file server is a part of the kernel. Neither may be where the whole internet can try it.
+
+**Tailscale instead of WireGuard by hand.** The kernel of the NAS has WireGuard, for the torrents. To come in from outside with it, you need an address that the internet can reach, which many homes
+do not have any more, and an open port in the router. And a key has to be carried to every phone by hand. Tailscale finds the way through two routers by itself, and adding a phone is a sign-in.
+**The price:** a company knows which devices you have and when they are connected, and decides who belongs to your network. Its server never gets your files. Who does not want that company can
+run [their own server](guide.md#your-own-server). And the encryption is done by the processor of the NAS, in a program and not in the kernel, which is most likely more work for it. Nobody has measured it yet.
+
+**Tailscale's own code, not one of ours.** How its server and its devices talk changes with each version, and a mistake in it lets strangers in. We only write what is around it.
+
+**In a part without rights, and not in the image.** It is the largest program of all and has the most to do with strangers. So nobody has it who does not want it, it does not take room in the flash
+memory, and it can do little if somebody takes it over: no rights and no files. Tailscale's usual program runs as root and changes the firewall, the routes and the
+name servers of the system by itself.
+
+**What it does not do.** It is no way through the NAS to the other devices in your home (subnet router) and none into the internet (exit node). It has no SSH of Tailscale, does not put the page on the internet
+(Serve, Funnel), takes no files from Tailscale's app (Taildrop), does not open a port in the router, sends no log to Tailscale, and has no IPv6. Each of these would be one more way in or out that
+somebody has to understand, and for the page and the folders none is needed.
+
 ## The web page
 **The button on the front makes you the owner.** A default password would be the same everywhere, and without any
 proof, the first one in your network to open the page would own the NAS.
 
 **No encryption for the page.** Browsers do not trust a certificate that a device at home makes for itself, and a real one
 needs help from outside. A warning that people learn to click away helps little. If you need a safe way,
-use SSH, see [web/README.md](../web/README.md#security).
+use SSH, see [web/README.md](../web/README.md#security), or [Tailscale](guide.md#from-anywhere-with-tailscale), which encrypts all that goes through it.
 
 **No frameworks, nothing from other servers.** The page loads fast, works without the internet, and there
 is less that can break or be attacked. The font comes from the NAS itself: two files of 28 KB together, with only the letters of

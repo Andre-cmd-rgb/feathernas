@@ -5,7 +5,7 @@ use crate::env::{failed, now, Env};
 #[cfg(target_os = "linux")]
 use crate::marks;
 use crate::{again, clock, disks, folders, job, torrents};
-use feather_common::cmd::{secret_lines, Cmd};
+use feather_common::cmd::{secret_lines, Cmd, Vpn};
 use feather_common::conf::Conf;
 use feather_common::files::TICK;
 use feather_common::json::Json;
@@ -39,9 +39,17 @@ pub const TRIAL: &str = "/run/feather/network.good";
 /// any more
 const END: &str = "/sys/class/ksmbd-control/end_sessions";
 const SHORT: Duration = Duration::from_secs(20);
+pub const NOT_KEPT: &str = "Done. But the NAS could not store its settings, so the change may be lost at the next start.";
 
 pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
     let secrets = secret_lines(stdin, cmd.secrets())?;
+    // Takes the lock itself: signing out waits for a server, and the service needs the lock meanwhile
+    if let Cmd::Tailscale(t) = cmd {
+        #[cfg(target_os = "linux")]
+        return crate::tailscale::run(env, t);
+        #[cfg(not(target_os = "linux"))]
+        return Err(format!("{t:?}: only on the NAS.").into());
+    }
     let _lock = env.lock()?;
     // These have nothing to do with people and file sharing, and one comes for each download
     if let Cmd::Torrents(d) = cmd {
@@ -51,7 +59,8 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         return pick_stop(env);
     }
     let r = match cmd {
-        Cmd::ShareAdd { name, second, access } => share_add(env, name, *second as usize, access),
+        // Nobody is asked for the disk if there is only one. Of two separate ones, that can be the second
+        Cmd::ShareAdd { name, second, access } => share_add(env, name, (*second || env.open(DATA[0]).is_err() && env.is_mounted(DATA[1])) as usize, access),
         Cmd::ShareRename { old, new } => edit(env, |c, _| shares::rename(c, old, new)).inspect(|_| torrents::renamed(env, old, new)),
         Cmd::ShareRemove { name } => edit(env, |c, _| shares::remove(c, name)),
         Cmd::ShareAccess { name, access } => {
@@ -114,7 +123,7 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::PowerRestart => power(env, "reboot"),
         Cmd::PowerOff => power(env, "poweroff"),
         Cmd::RescueOnce => rescue(env),
-        Cmd::Torrents(_) | Cmd::UsbStop => Ok(String::new()),
+        Cmd::Torrents(_) | Cmd::Tailscale(_) | Cmd::UsbStop => Ok(String::new()),
         #[cfg(target_os = "linux")]
         Cmd::Vpn(v) => crate::vpn::run(env, v, secrets.first().unwrap_or(&"")),
         #[cfg(not(target_os = "linux"))]
@@ -134,8 +143,9 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         feather_common::log!("feather-ctl: {e}");
     }
     match r {
-        Ok(m) if !keep(env) && m.is_empty() => {
-            Ok("Done. But the NAS could not store its settings, so the change may be lost at the next start.".into())
+        // What is said about the key of the VPN is no reason to keep this back: it would be there again
+        Ok(m) if !keep(env) && (m.is_empty() || matches!(cmd, Cmd::Vpn(Vpn::File | Vpn::Forget))) => {
+            Ok(if m.is_empty() { NOT_KEPT.into() } else { format!("{m} {}", NOT_KEPT.trim_start_matches("Done. ")) })
         }
         r => r,
     }
@@ -310,24 +320,73 @@ pub fn owner(env: &Env) -> Res<(u32, u32)> {
 pub fn share_add(env: &Env, name: &str, disk: usize, access: &Access) -> Res<String> {
     known_users(env, access)?;
     let (uid, gid) = owner(env)?;
-    // Without this check the folder would end up in memory instead of on the disk
-    if !env.is_mounted(DATA[disk]) {
-        return Err("The disks are not ready yet.".into());
-    }
+    env.open(DATA[disk])?;
     let path = format!("{}/{}", DATA[disk], names::share(name)?);
     let mut note = String::new();
     let warn = edit(env, |c, _| {
         shares::add(c, name, &path, access)?;
-        note = folder(&env.path(&path), uid, gid)?;
-        // A new folder starts with a recycle bin, so that nobody has to think of it beforehand
-        if note.is_empty() && has_bin(env) {
-            if let Err(e) = folder(&env.path(&path).join(BIN), uid, gid) {
-                feather_common::log!("feather-ctl: no recycle bin for {name}: {e}");
-            }
-        }
+        note = with_bin(env, &path, uid, gid)?;
         Ok(())
     })?;
     Ok(if warn.is_empty() { note } else { warn })
+}
+
+/// A new folder starts with a recycle bin, so that nobody has to think of it beforehand
+fn with_bin(env: &Env, path: &str, uid: u32, gid: u32) -> Res<String> {
+    let note = folder(&env.path(path), uid, gid)?;
+    if note.is_empty() && has_bin(env) {
+        if let Err(e) = folder(&env.path(path).join(BIN), uid, gid) {
+            feather_common::log!("feather-ctl: no recycle bin in {path}: {e}");
+        }
+    }
+    Ok(note)
+}
+
+/// New disks are empty, but the settings still have the shared folders and who may use them. So they are made anew, and nobody has to add them again.
+/// `one`: there is a single data area now. What was on the second disk before gets its place there
+pub fn folders_again(env: &Env, one: bool) -> Res<()> {
+    let (uid, gid) = owner(env)?;
+    edit(env, |c, users| {
+        for s in shares::list(c, users).iter().filter(|s| shares::inside_data(&s.path)) {
+            let mut path = s.path.trim_end_matches('/').to_string();
+            if let Some(rest) = path.strip_prefix(DATA[1]).filter(|r| one && r.starts_with('/')) {
+                let first = format!("{}{rest}", DATA[0]);
+                // Two people would find the files of each other
+                if shares::list(c, users).iter().any(|o| o.path.trim_end_matches('/').eq_ignore_ascii_case(&first)) {
+                    continue;
+                }
+                c.set(&s.name, "path", &first)?;
+                path = first;
+            }
+            let ready = DATA.iter().any(|d| path.strip_prefix(d).is_some_and(|r| r.starts_with('/')) && env.is_mounted(d));
+            if ready && !env.has(&path) {
+                if let Err(e) = with_bin(env, &path, uid, gid) {
+                    feather_common::log!("feather-ctl: {path} was not made: {e}");
+                }
+            }
+        }
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+/// Old disks were opened. One of two separate disks may lie in the other place now, so the shared folders that are on it go along. Only if nothing is
+/// at the place that they had
+pub fn folders_follow(env: &Env) -> Res<()> {
+    edit(env, |c, users| {
+        for s in shares::list(c, users) {
+            let path = s.path.trim_end_matches('/');
+            let places = [(DATA[0], DATA[1]), (DATA[1], DATA[0])];
+            let Some((rest, other)) = places.iter().find_map(|(d, o)| path.strip_prefix(d).filter(|r| r.starts_with('/')).map(|r| (r, o))) else { continue };
+            let new = format!("{other}{rest}");
+            let there = env.is_mounted(other) && fs::symlink_metadata(env.path(&new)).is_ok_and(|m| m.is_dir());
+            if there && !env.has(path) && !shares::list(c, users).iter().any(|o| o.path.trim_end_matches('/').eq_ignore_ascii_case(&new)) {
+                c.set(&s.name, "path", &new)?;
+            }
+        }
+        Ok(())
+    })
+    .map(|_| ())
 }
 
 /// Makes the folder of a new share. A folder that is already there is used as it is.
@@ -363,7 +422,9 @@ fn own(p: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
     use std::os::unix::fs::{fchown, PermissionsExt};
     let (f, _) = hold(p)?;
     fchown(&f, Some(uid), Some(gid))?;
-    f.set_permissions(fs::Permissions::from_mode(0o770))
+    f.set_permissions(fs::Permissions::from_mode(0o770))?;
+    // The settings do not go through this file system. After a power cut they would name a folder that is not there
+    f.sync_all()
 }
 
 #[cfg(not(unix))]
@@ -1268,7 +1329,7 @@ fn finish(env: &Env) -> Res<String> {
     if !env.has(ADMIN) {
         return Err("Create your login first.".into());
     }
-    if !env.is_mounted(DATA[0]) {
+    if !DATA.iter().any(|d| env.is_mounted(d)) {
         return Err("Set up the disks first.".into());
     }
     env.write(DONE, "", 0o644, None)?;
@@ -1306,7 +1367,7 @@ fn update_install(env: &Env) -> Res<String> {
         return Err(NO_UPDATES.into());
     }
     job::start(env, "update", "Downloading and checking the update", |env, _| {
-        let r = own_downloads(env).and_then(|()| env.run("update", &["install"], Duration::from_secs(3600)).ok_or(NO_UPDATES.into()));
+        let r = own_downloads(env).and_then(|()| env.run("update", &["install"], Duration::from_secs(2 * 3600)).ok_or(NO_UPDATES.into()));
         // Also after a failure
         for f in DOWNLOADS {
             let _ = fs::remove_file(env.path(f));
@@ -1430,8 +1491,8 @@ fn usb_copy(env: &Env, alone: bool) -> Res<String> {
     if env.tool("usb-copy").is_none() {
         return cannot("This system cannot copy USB sticks.");
     }
-    if !env.is_mounted(DATA[0]) {
-        return cannot("The disks are not ready yet, so nothing was copied.");
+    if let Err(why) = env.open(DATA[0]) {
+        return cannot(&format!("Nothing was copied. {why}"));
     }
     let copies = format!("{}/{COPIES}", DATA[0]);
     // By its place on the disk: the folder may have got another name
@@ -1599,6 +1660,7 @@ pub fn publish(env: &Env) -> Res<()> {
         "can_rescue": Json::Bool(env.tool("rescue-once").is_some() && !matches!(update.get("slot").as_str(), Some("1" | "2")) && !env.has("/run/feather/alerts/flash")),
         "can_update": Json::Bool(env.tool("update").is_some()),
         "can_bin": Json::Bool(has_bin(env)),
+        "can_tailscale": Json::Bool(env.has(feather_common::tailscale::KIND)),
         "can_rules": Json::Bool(folders::known(env)),
         "people": Json::Obj(folders::people(env).into_iter().map(|(p, n)| (p, Json::num(n))).collect()),
         "can_address": Json::Bool(env.tool("network").is_some()),

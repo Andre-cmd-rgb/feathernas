@@ -95,11 +95,14 @@ monocypher() {
 }
 
 check_tool() {
-	local tar
+	local tar log why
 	command -v gcc sfdisk > /dev/null || { not_tested "C programs, gcc or sfdisk is missing"; return; }
 	gcc -fsyntax-only -Wall -Wextra -Wno-format-truncation -Werror -std=gnu11 rootfs/package/feather-tools/src/board.c || bad "board.c"
 	tar=$(monocypher) || { not_tested "tests/test_tool.py, Monocypher cannot be downloaded or has a wrong checksum"; return; }
-	python3 tests/test_tool.py "$tar" || bad "tests/test_tool.py"
+	log=$(mktemp)
+	python3 tests/test_tool.py "$tar" 2>&1 | tee "$log" || bad "tests/test_tool.py"
+	while IFS= read -r why; do not_tested "test_tool.py, $why"; done < <(sed -n 's/^SKIPPED: //p' "$log")
+	rm -f "$log"
 }
 
 check_halves() { # STEPS=5: more orders of events, some minutes

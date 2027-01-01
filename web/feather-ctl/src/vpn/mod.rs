@@ -14,8 +14,8 @@
 mod ask;
 mod conf;
 mod key;
-mod names;
-mod netlink;
+pub mod names;
+pub mod netlink;
 mod room;
 mod seal;
 mod wall;
@@ -32,7 +32,7 @@ use feather_common::{log, Res};
 use sha2::{Digest, Sha256};
 use std::net::Ipv4Addr;
 use std::time::Duration;
-pub use watch::run as service;
+pub use watch::{clock_is_right, programs_of, run as service};
 
 pub const DIR: &str = "/run/feather/vpn";
 pub const ROOM: &str = "/run/feather/vpn/net";
@@ -63,7 +63,7 @@ fn load(env: &Env) -> Option<Tunnel> {
 }
 
 /// Name servers of the normal network
-fn names_outside(env: &Env) -> Vec<Ipv4Addr> {
+pub fn names_outside(env: &Env) -> Vec<Ipv4Addr> {
     let t = env.read("/run/feather/resolv.conf").unwrap_or_default();
     names::servers(&t).into_iter().filter(|a| !a.is_loopback() && !a.is_unspecified()).collect()
 }

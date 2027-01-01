@@ -49,7 +49,7 @@ KINDS = [
     ("installer", r"boot/qts/|docs/install\.md$"),
     ("boot", r"boot/tests/(flash_model|uboot_emu)\.py$"),  # what the emulated U-Boot does
     # Not in the image, and no test of the emulator reads them
-    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.(git(ignore|attributes)|editorconfig|shellcheckrc)$|rootfs/patches-ksmbd-tools/test/|tests/vpn/|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|u-boot)/|tests/(run\.sh|test_(tool|halves|settings)\.py|serve_for_windows\.py|endurance\.py)$"
+    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.(git(ignore|attributes)|editorconfig|shellcheckrc)$|rootfs/patches-ksmbd-tools/test/|tests/vpn/|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|u-boot)/|tests/(run\.sh|test_(tool|halves|settings|tailscale)\.py|serve_for_windows\.py|endurance\.py)$"
              r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
     # Decides which tests run, where and how. After a change here, CORE shows that this still works
     ("runner", r"\.github/(workflows/image\.yml|scripts/((emulator-tests|artifacts|status|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
@@ -58,9 +58,12 @@ KINDS = [
     ("emu.py", r"tests/emu\.py$"),  # what each test uses of it, see tools_of()
     ("odd_disk", r"tests/odd_disk\.py$"),  # both only for tests that name them, see ONLY_IF
     ("smb_raw", r"tests/smb_raw\.py$"),
-    # Downloads: the signed part, its scripts and service, and their side of the web programs
-    ("parts", r"parts/|tests/swarm\.py$|rootfs/overlay/(usr/lib/feather/(part|torrents)$|etc/sv/torrents/)|web/(common|feather-ctl)/src/(torrents|world)\.rs$"
-              r"|web/featherd/src/(nas_)?downloads\.rs$"),
+    # Downloads and Tailscale, each: its signed part, its scripts and service, and their side of the web programs. Then what both of them use
+    ("torrents", r"parts/torrents/|tests/swarm\.py$|rootfs/overlay/(usr/lib/feather/torrents$|etc/sv/torrents/)|web/(common|feather-ctl)/src/torrents\.rs$"
+                 r"|web/featherd/src/(nas_)?downloads\.rs$"),
+    ("tailscale", r"parts/tailscale/|rootfs/overlay/(usr/lib/feather/tailscale$|etc/sv/tailscale/)|web/(common|feather-ctl)/src/tailscale(\.rs$|/)"
+                  r"|web/featherd/src/(nas_)?tailscale\.rs$"),
+    ("parts", r"parts/|rootfs/overlay/usr/lib/feather/part$"),
     ("page", r"web/featherd/(ui/|build\.rs$)"),
     ("usb", r"web/feather-ctl/src/sticks?\.rs$"),
     ("files", r"web/(common|feather-ctl|featherd)/src/(files|kernel|rules|folders|nas_files|undo|zip)\.rs$|rootfs/overlay/etc/sv/files/"),
@@ -177,13 +180,14 @@ TESTS = {
     "late_settings": (330, "boot disks settings web"),
     "update": (329, "boot disks settings update start"),
     "update_server": (357, "update web settings"),
-    "downloads": (810, "parts files web network shares"),
-    "downloads_cut": (841, "parts files web network shares disks", 2),
-    "downloads_lost": (707, "parts files web network shares disks watch"),
-    "downloads_twice": (696, "parts files web network shares disks", 2),
-    "downloads_full": (593, "parts files web network shares disks"),
-    "downloads_disk": (640, "parts files web network shares disks watch"),
-    "downloads_many": (630, "parts files web network shares"),
+    "downloads": (810, "parts torrents files web network shares"),
+    "downloads_cut": (841, "parts torrents files web network shares disks", 2),
+    "downloads_lost": (707, "parts torrents files web network shares disks watch"),
+    "downloads_twice": (696, "parts torrents files web network shares disks", 2),
+    "downloads_full": (593, "parts torrents files web network shares disks"),
+    "downloads_disk": (640, "parts torrents files web network shares disks watch"),
+    "downloads_many": (630, "parts torrents files web network shares"),
+    "tailscale": (600, "parts tailscale web network shares settings disks"),
     "update_between": (180, "boot settings update shares"),
     "flash_copies": (862, "boot settings update start web", 3),
     "flash_cuts": (649, "boot settings update start"),
@@ -257,8 +261,13 @@ TESTS = {
     "clock_at_start": (336, "boot disks watch settings start network"),
     "clock_ahead": (550, "boot disks watch settings start"),
     "failed_alone": (350, "disks watch web shares"),
+    "separate_hot": (400, "disks watch"),
+    "separate_server": (300, "disks watch shares"),
     "separate_pulled": (211, "disks watch shares"),
     "separate_dying": (624, "disks watch board settings", 3),
+    "separate_alone": (600, "disks watch shares web settings", 2),
+    "separate_back": (1100, "disks watch shares web settings", 2),
+    "big_dead": (480, "disks watch shares web settings"),
     "same_on_both": (72, "disks watch shares"),
     "watch_logic": (49, "watch disks"),
     "no_dhcp": (89, "network"),
@@ -297,6 +306,10 @@ TESTS = {
     "idle": (314, "disks watch board settings start network"),
     "idle_new": (502, "disks watch board settings start network"),
 }
+
+
+# What a NAS loads by itself when somebody switches it on. A test that needs TORRENTS_IMAGE gets the part "torrents"
+PARTS = sorted(os.path.basename(os.path.dirname(p)) for p in glob.glob(os.path.join(REPO, "parts", "*", "kind")))
 
 
 def units(name):
@@ -553,6 +566,16 @@ def spread(now, later, p):
     return share(now, k, p), share(later, n - k, p), best[n][0]
 
 
+def wanted_parts(chosen, needs, everything):
+    """The parts that this run has to have: those that its tests need, and for a release all. The twin has another processor, so a pull request that
+    changes a part also builds it for the NAS"""
+    try:
+        changed = {path.split("/")[1] for path in git("diff", "--name-only", "--no-renames", "origin/main", "HEAD", "--", "parts").splitlines()}
+    except subprocess.CalledProcessError:
+        changed = set(PARTS)
+    return [p for p in PARTS if everything == "release" or p in changed or any(needs.get(n) == f"{p.upper()}_IMAGE" for n in chosen)]
+
+
 def when(r):
     return int(r["run"]), int(r.get("attempt", 1))
 
@@ -592,9 +615,10 @@ def plan(out, sources):
     todo = [u for n in chosen for u in p["units"][n]]
     p["seconds"] = {u: seconds(u, known) for n in p["units"] for u in p["units"][n]}
     p["rank"] = ranks(list(p["seconds"]))
-    # Two kinds need something that is made at the same time as the image, and takes long when it has changed. All others do not wait for that
+    # Two kinds need something that is made at the same time as the image, older versions or parts, and that takes long when it has changed. All
+    # others do not wait for that
     p["apart"] = [u for u in todo if test_of(u) in APART]
-    parts_ = [u for u in todo if p["needs"].get(test_of(u)) == "TORRENTS_IMAGE"]
+    parts_ = [u for u in todo if p["needs"].get(test_of(u)) in {f"{x.upper()}_IMAGE" for x in PARTS}]
     rest = [u for u in todo if u not in p["apart"] and u not in parts_]
     later = [u for u in rest if from_mirror(test_of(u), functions_)]
     first, second, took = spread([u for u in rest if u not in later], later, p)
@@ -614,7 +638,8 @@ def plan(out, sources):
         print(f"  unchanged  {name}, since run {r['run']}")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-            f.write(f"jobs={of(0, first)}\nmirror={of(len(first), second)}\ntorrents={of(len(first) + len(second), third)}\nagain={of(len(first) + len(second) + len(third), fourth)}\napart={'true' if p['apart'] else 'false'}\n"
+            f.write(f"parts={json.dumps(wanted_parts(chosen, p['needs'], everything))}\nsources={json.dumps(['image', *PARTS])}\n")
+            f.write(f"jobs={of(0, first)}\nmirror={of(len(first), second)}\nwith_parts={of(len(first) + len(second), third)}\nagain={of(len(first) + len(second) + len(third), fourth)}\napart={'true' if p['apart'] else 'false'}\n"
                     f"prepared={'true' if second or third or fourth else 'false'}\nany={'true' if chosen else 'false'}\n")
 
 

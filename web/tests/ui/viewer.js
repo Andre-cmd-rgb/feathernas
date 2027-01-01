@@ -161,7 +161,7 @@ async function test() {
 		did.length = 0; $('.glance').click(); await wait(300); ok(title() === 'p11.jpg', 'a click opens it'); await shut(); ok(document.activeElement.id === 'files', 'and then the list has the focus');
 		await go('folders/Photos'); await wait(200); did.length = 0; press('big.png'); await wait(500); ok(!$('.glance') && !asks(), 'not for a very large file', asks()); press('c.txt'); await wait(500); ok(!$('.glance') && !asks(), 'and not for a text');
 	});
-	await one('only file', async () => { await go('folders/Photos/Single'); await wait(200); did.length = 0; await words('only.jpg'); by('Download').click(); await wait(100); ok(did.at(-1) === 'get Photos/Single name=only.jpg', 'the only file of a folder is not sent as a zip', did); });
+	await one('only file', async () => { await go('folders/Photos/Single'); await wait(200); did.length = 0; await words('only.jpg'); by('Download').click(); await wait(100); ok(did.filter(d => d.startsWith('get ')).join() === 'get Photos/Single name=only.jpg', 'the only file of a folder is not sent as a zip', did); });
 
 	// Markdown. What stands at the left has to become what stands at the right
 	await one('markdown', async () => {

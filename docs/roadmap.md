@@ -13,6 +13,8 @@ A simple file server for one home:
 
 **New in 1.1:** much faster copies, signatures as a setting, and choosing on the page what to copy from a USB stick.
 
+**Next:** reaching the NAS [from anywhere with Tailscale](guide.md#from-anywhere-with-tailscale), off until you switch it on.
+
 What of it has run on the real NAS and what only in the emulator is in the [README](../README.md#what-works), how to use it in the [guide](guide.md).
 
 **In 1.0, but not for use yet:** the [last step](#the-last-step-into-the-flash-memory) of the installation. No real NAS has done it.
@@ -20,7 +22,7 @@ What of it has run on the real NAS and what only in the emulator is in the [READ
 ## Next: prove what is there
 1. Try on the real NAS what only the emulator has seen so far: the copy button with USB sticks, the fan, disks that sleep, a disk that is
    replaced, and an installation with a published version by the guide.
-2. Try other devices: a Mac, phones, and several computers at once.
+2. Try other devices: a Mac, phones, and several computers at once. And Tailscale on the real NAS: from another network, for some weeks, and how fast it is.
 3. Measure what is still open in the [measurements](measurements.md#not-measured-yet), above all each kernel series alone.
 4. Weeks of normal use without a surprise.
 
@@ -74,6 +76,8 @@ Small things that are known and were left for later. The [guide](guide.md) says 
 - **The card in the reader exchanged during a copy:** the warning about the first card is gone after two seconds. The page should keep it.
 - **More tests:** the five presses while something is being loaded, both disks gone while the VPN is on, and a new part for downloads while the
   old one is working.
+
+- **Tailscale:** a server of your own can only be chosen over SSH. Nobody has tried Headscale yet.
 
 ## Later, if it stays small
 - Warnings by e-mail or on the phone

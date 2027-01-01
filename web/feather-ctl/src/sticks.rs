@@ -160,9 +160,7 @@ fn pick(env: &Env, s: &Stick, a: Ask) -> Res<()> {
     }
     let _lock = env.lock()?;
     let (data, folder) = place_of(env, share).map_err(Fail::text)?;
-    if !env.is_mounted(data) {
-        return Err("The disks are not ready yet, so nothing was copied.".into());
-    }
+    env.open(data)?;
     if ["alerts/readonly", "only-read-md0"].iter().any(|f| env.has(&format!("/run/feather/{f}"))) {
         return Err("The disks of the NAS can only be read right now, so nothing was copied.".into());
     }

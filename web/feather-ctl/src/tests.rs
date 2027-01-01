@@ -12,6 +12,8 @@ use std::path::PathBuf;
 const MOUNTED: &str = "20 1 9:1 / /srv/data rw,noatime - ext4 /dev/md1 rw\n";
 
 mod rules;
+#[cfg(target_os = "linux")]
+mod tailscale;
 mod torrents;
 
 struct Tree(Env);
@@ -119,6 +121,30 @@ fn share_life() {
     // Shared again: same files, and the user is told
     assert!(t.run("share|add|Photos", "").unwrap().contains("already on the disk"));
     assert!(t.0.has("/srv/data/Photos/a.jpg"));
+}
+
+/// Two separate disks do not need each other. What is on the one that works goes on, and nothing ends up in memory in the place of the other one
+#[test]
+fn one_of_two_separate_disks_is_missing() {
+    let why = Err("The disk for this is missing or does not work. The page Disks says what to do.".to_string());
+    for (gone, works, on) in [("/srv/data", "/srv/data2", ""), ("/srv/data2", "/srv/data", "|on=2")] {
+        let t = Tree::new("one-gone");
+        t.put("/etc/feather/data.conf", "mode=separate\nuuid=a\nuuid2=b\n");
+        t.put("/proc/self/mountinfo", &format!("20 1 9:1 / {works} rw,noatime - ext4 /dev/md1 rw\n"));
+        fs::create_dir_all(t.0.path("/srv/data2")).unwrap();
+        let open = |d: &str| t.0.open(d).map_err(|e| e.to_string());
+        assert_eq!((open(works), open(gone)), (Ok(()), why.clone()));
+        // Nobody is asked for the disk then, so the folder goes where there is one
+        t.run("share|add|Here", "").unwrap();
+        assert!(t.0.has(&format!("{works}/Here")) && t.conf().contains(&format!("path = {works}/Here")));
+        if !on.is_empty() {
+            assert_eq!(t.run(&format!("share|add|There{on}"), "").map_err(|e| e.to_string()), why.clone().map(|_: ()| String::new()));
+        }
+        assert!(!t.0.has(&format!("{gone}/Here")) && !t.0.has(&format!("{gone}/There")), "written where a disk is missing");
+        // While the NAS starts, the other one may still come
+        t.put("/run/feather/disks-opening", "");
+        assert_eq!(open(gone), Err("The disks are not ready yet.".into()));
+    }
 }
 
 #[test]
@@ -836,7 +862,7 @@ mod with_programs {
 
     /// Accounts, access and settings, and what is told about them
     fn everything(t: &Tree) -> Vec<Option<String>> {
-        ["/etc/ksmbd/ksmbdpwd.db", CONF, "/etc/hostname", "/etc/feather/look", "/etc/feather/usb", "/etc/feather/signing", "/etc/feather/network", "/etc/feather/network.wanted", "/etc/passwd", "/etc/group", feather_common::torrents::CONF, feather_common::torrents::NETWORK, crate::vpn::CONF]
+        ["/etc/ksmbd/ksmbdpwd.db", CONF, "/etc/hostname", "/etc/feather/look", "/etc/feather/usb", "/etc/feather/signing", "/etc/feather/network", "/etc/feather/network.wanted", "/etc/passwd", "/etc/group", feather_common::torrents::CONF, feather_common::torrents::NETWORK, crate::vpn::CONF, feather_common::tailscale::CONF, feather_common::tailscale::IDENTITY]
             .iter()
             .map(|f| t.0.read(f))
             .collect()
@@ -873,6 +899,10 @@ mod with_programs {
         for (f, text) in [(feather_common::torrents::CONF, "on = yes\n"), (feather_common::torrents::NETWORK, "vpn\n"), (crate::vpn::CONF, "key = x\n")] {
             t.put(f, text);
         }
+        // And the NAS in a tailnet of that person
+        t.put("/etc/sv/tailscale/run", "");
+        t.put(feather_common::tailscale::CONF, "on = yes\n");
+        t.put(feather_common::tailscale::IDENTITY, "{}");
         assert!(everything(&t) != before);
         let _ = fs::remove_file(t.0.path("/calls"));
         assert!(!press(&t, 1100, 1, 5));
@@ -882,8 +912,38 @@ mod with_programs {
         let at = |what: &str| calls.iter().position(|c| c.ends_with(what)).unwrap_or_else(|| panic!("no {what}: {calls:?}"));
         assert!(at("force-stop web") < at("force-stop files") && at("force-stop files") < at("restart ksmbd") && at("restart ksmbd") < at("start web"), "{calls:?}");
         assert!(at("force-stop torrents") < at("force-restart vpn") && at("force-restart vpn") < at("start torrents"), "{calls:?}");
+        assert!(at("force-stop tailscale") < at("force-restart tailscale") && !t.0.has(feather_common::tailscale::IDENTITY), "{calls:?}");
         assert_eq!(t.json("downloads").get("network").as_str(), Some("none"));
         assert!(!t.0.has("/run/feather/alerts/start-over") && !t.0.has("/etc/feather/claimed"));
+    }
+
+    /// Also while the page asks for something and its words come slowly
+    #[test]
+    fn the_button_answers_within_seconds() {
+        use std::io::Write;
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::time::{Duration, Instant};
+        let t = Tree::new("soon");
+        let path = t.0.path("/run/feather/ctl.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let button = UnixListener::bind(t.0.path("/run/feather/button.sock")).unwrap();
+        let env = t.0.clone();
+        std::thread::spawn(move || crate::serve::listen(&env, &listener, &button, None));
+        let mut words = vec![];
+        feather_common::wire::send_request(&mut words, &["look".into(), "x".repeat(200)], "").unwrap();
+        let mut page = UnixStream::connect(&path).unwrap();
+        std::thread::spawn(move || {
+            for b in words.chunks(1) {
+                if page.write_all(b).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        std::thread::sleep(Duration::from_millis(500)); // its turn has begun
+        let start = Instant::now();
+        crate::serve::ask_button(&t.0).expect("the service answers").unwrap();
+        assert!(start.elapsed() < Duration::from_secs(10), "after {:?}", start.elapsed());
     }
 
     /// The page of the first device does not stop asking, with four requests at a time that wait at the socket. Ten rounds
@@ -1121,13 +1181,35 @@ mod with_programs {
         assert_eq!(everything(&t), before);
     }
 
+    /// Before the first login somebody had switched Tailscale on in the shell. That one comes back, and only root reads it
+    #[test]
+    fn five_presses_bring_the_older_tailnet_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = prepared("tailnets");
+        t.put("/etc/sv/tailscale/run", "");
+        let files = [(feather_common::tailscale::CONF, "on = yes\n"), (feather_common::tailscale::IDENTITY, "{\"state\":{\"a\":\"AAAA\"}}")];
+        files.iter().for_each(|(f, text)| t.put(f, text));
+        let before = everything(&t);
+        claim(&t, 1000);
+        fs::remove_file(t.0.path(files[1].0)).unwrap();
+        t.put(files[0].0, "on = no\n");
+        t.put("/stubborn", "tailscale\n");
+        press(&t, 1100, 1, 4);
+        t.put("/proc/uptime", "1104.0 1.0\n");
+        assert!(ops::button(&t.0, t.0.uptime(), &|| ()).is_err(), "it has not ended, so nobody says that it worked");
+        assert_eq!(everything(&t), before);
+        for (f, _) in files {
+            assert_eq!(fs::metadata(t.0.path(f)).unwrap().permissions().mode() & 0o777, 0o600, "{f}");
+        }
+    }
+
     #[test]
     fn without_an_owner_the_page_gets_almost_nothing() {
         let c = |args: &str| crate::serve::without_owner(&Cmd::parse(&args.split('|').collect::<Vec<_>>()).unwrap());
         for yes in ["admin|setup|robin", "start|keep", "network|keep"] {
             assert!(c(yes), "{yes}");
         }
-        for no in ["user|add|tom", "user|passwd|tom", "share|add|A", "share|access|A|tom=write", "share|remove|A", "admin|passwd", "name|x", "power|off", "disks|scan", "setup|finish", "look|midnight"] {
+        for no in ["user|add|tom", "user|passwd|tom", "share|add|A", "share|access|A|tom=write", "share|remove|A", "admin|passwd", "name|x", "power|off", "disks|scan", "setup|finish", "look|midnight", "tailscale|on", "tailscale|login"] {
             assert!(!c(no), "{no}");
         }
     }
@@ -1180,6 +1262,9 @@ mod with_programs {
         let t = Tree::new("keep");
         t.tool("/usr/lib/feather/settings", "exit 1");
         assert!(t.run("share|add|A", "").unwrap().contains("may be lost"));
+        // Also where there is something else to say. The key would be there again
+        let said = t.run("vpn|forget", "").unwrap();
+        assert!(said.contains("forgotten the key") && said.contains("may be lost"), "{said}");
         t.put("/run/feather/settings", "nowhere\n");
         assert_eq!(t.run("share|add|B", "").unwrap(), "");
     }
@@ -1442,7 +1527,7 @@ mod with_programs {
     const DISKS: &str = r#"case $1 in
         list) echo '{"data":"'$(cat $R/data)'","mode":"'$(cat $R/mode)'","modes":["mirror","stripe","single"],"looking":'$(cat $R/looking)',"disks":[
             {"name":"sda","model":"ST1000VX000","serial":"'$(cat $R/serial)'","bytes":1,"state":"foreign","detail":"QNAP mirror"},
-            {"name":"sdb","model":"ST1000VX000","serial":"S2","bytes":1,"state":"'$(cat $R/sdb)'","detail":"","files":'$(cat $R/files 2> /dev/null || echo false)'}]}';;
+            {"name":"sdb","model":"ST1000VX000","serial":"S2","bytes":1,"state":"'$(cat $R/sdb)'","detail":"","files":'$(cat $R/files 2> /dev/null || echo false)',"other":'$(cat $R/files 2> /dev/null || echo false)'}]}';;
         status) cat $R/status 2> /dev/null;;
         *) echo "$@" >> $R/calls;;
         esac"#;
@@ -1473,6 +1558,11 @@ mod with_programs {
         assert!(t.run("disks|plan|safe|sda|sdb", "").is_ok(), "both are there");
         t.put("/looking", "false");
         assert_eq!(published(&t), Some(false));
+        // An old disk with files of its own, and the one in use is gone: the page has to know it, or it would call its files lost
+        t.put("/files", "true");
+        published(&t);
+        let scan = Json::parse(&t.read("/run/feather/disks.json")).unwrap();
+        assert!(["files", "other"].iter().all(|k| scan.get("disks").items()[1].get(k).as_bool() == Some(true) && scan.get("disks").items()[0].get(k).as_bool() == Some(false)));
         let k = token(&t, "disks|plan|single|sda");
         t.put("/looking", "true");
         assert!(t.run(&format!("disks|create|{k}|ERASE"), "\n").is_err(), "also at the last moment");
@@ -1527,6 +1617,58 @@ mod with_programs {
         assert_eq!(t.calls().len(), 3);
         repair("ERASE MY FILES").unwrap();
         assert_eq!(t.calls().last().unwrap(), "replace sdb:2 --erase-files");
+    }
+
+    /// A new disk in the place of a dead one of two separate disks: only it is erased, and only after the same questions as everywhere
+    #[test]
+    fn a_new_one_of_two_separate_disks() {
+        let t = with_disks("half");
+        t.put("/data", "half");
+        t.put("/mode", "separate");
+        t.run("disks|scan", "").unwrap();
+        assert_eq!(t.json("disks").get("gone").as_str(), Some("/srv/data2/"));
+        let new = |word: &str| t.run(&format!("disks|create|{}|{word}", token(&t, "disks|plan|repair|sdb")), "\n");
+        assert!(new("yes").unwrap_err().contains("ERASE") && t.calls().is_empty());
+        // "disks" says that it is done, but nothing is open there
+        assert!(new("ERASE").unwrap_err().contains("do not open"));
+        assert_eq!((t.calls(), t.json("job").get("text").as_str().is_some()), (vec!["replace sdb:2".to_string()], true));
+        t.put("/proc/self/mountinfo", &format!("{MOUNTED}21 1 9:1 / /srv/data2 rw,noatime - ext4 /dev/md1 rw\n"));
+        new("ERASE").unwrap();
+        // One with files of ours needs the longer word, and the one in use is never a choice
+        t.put("/files", "true");
+        assert!(new("ERASE").unwrap_err().contains("ERASE MY FILES"));
+        t.put("/sdb", "member");
+        assert!(t.run("disks|plan|repair|sdb", "").unwrap_err().contains("in use"));
+        assert_eq!(t.calls().len(), 2);
+    }
+
+    /// The disks have died, and the owner sets up new ones. The folders are still in the settings, so they are there again, empty, for the same people
+    #[test]
+    fn folders_on_new_disks() {
+        for (mode, data, devs, second) in [("safe", "failed", "sda|sdb", "/srv/data/Music"), ("repair", "half", "sdb", "/srv/data2/Music")] {
+            let t = with_disks(&format!("new-{mode}"));
+            t.put("/data", data);
+            let both = format!("{MOUNTED}21 1 9:1 / /srv/data2 rw,noatime - ext4 /dev/md1 rw\n");
+            t.put("/proc/self/mountinfo", &both);
+            fs::create_dir_all(t.0.path("/srv/data2")).unwrap();
+            t.run("share|add|Photos|anna=write", "").unwrap();
+            t.run("share|add|Music|on=2|anna=read", "").unwrap();
+            t.run("share|add|Kept", "").unwrap();
+            t.put("/srv/data/Kept/a.jpg", "x");
+            let before = t.conf();
+            for f in ["/srv/data/Photos", "/srv/data2/Music"] {
+                fs::remove_dir_all(t.0.path(f)).unwrap();
+            }
+            if mode == "safe" {
+                t.put("/proc/self/mountinfo", MOUNTED);
+            }
+            t.run(&format!("disks|create|{}|ERASE", token(&t, &format!("disks|plan|{mode}|{devs}"))), "\n").unwrap();
+            assert_eq!(t.conf(), before.replace("/srv/data2/Music", second), "{mode}");
+            for f in ["/srv/data/Photos", second, "/srv/data/Kept/a.jpg"] {
+                assert!(t.0.has(f), "{mode}: {f}");
+            }
+            assert!(mode == "repair" || !t.0.has("/srv/data2/Music"), "written where no disk is");
+        }
     }
 
     #[test]
@@ -1626,6 +1768,38 @@ mod with_programs {
         }
     }
 
+    /// Of two separate disks, the second one is opened alone, and the first one comes back later. Each has the place of the other one then
+    #[test]
+    fn folders_go_along_with_their_disk() {
+        let t = with_disks("along");
+        let both = format!("{MOUNTED}21 1 9:1 / /srv/data2 rw,noatime - ext4 /dev/md1 rw\n");
+        t.put("/proc/self/mountinfo", &both);
+        fs::create_dir_all(t.0.path("/srv/data2")).unwrap();
+        for s in ["Photos", "Kept", "Music|on=2", "Gone|on=2"] {
+            t.run(&format!("share|add|{s}|anna=write"), "").unwrap();
+        }
+        let path = |name: &str| t.conf().split(&format!("[{name}]")).nth(1).and_then(|s| s.lines().find_map(|l| l.trim().strip_prefix("path = ")).map(str::to_string)).unwrap();
+        let disks = |data: &str| t.tool("/usr/lib/feather/disks", &format!("case $1 in list) echo '{{\"data\":\"{data}\",\"mode\":\"single\",\"disks\":[{{\"name\":\"sda\",\"state\":\"feather\",\"detail\":\"12ab:34cd\"}}]}}';; esac"));
+        let has = |place: &str, names: &[&str]| {
+            let _ = fs::remove_dir_all(t.0.path(place));
+            names.iter().for_each(|n| fs::create_dir_all(t.0.path(&format!("{place}/{n}"))).unwrap());
+        };
+        has("/srv/data", &["Music"]);
+        has("/srv/data2", &[]);
+        t.put("/proc/self/mountinfo", MOUNTED);
+        disks("failed");
+        t.run("disks|adopt|12ab:34cd", "").unwrap();
+        let now = || ["Photos", "Kept", "Music", "Gone"].map(|n| path(n).replace("/srv/", ""));
+        assert_eq!(now(), ["data/Photos", "data/Kept", "data/Music", "data2/Gone"]);
+        // The other one. "Kept" is on both, and nobody moves what is there
+        has("/srv/data", &["Music", "Kept"]);
+        has("/srv/data2", &["Photos", "Kept", "Music"]);
+        t.put("/proc/self/mountinfo", &both);
+        disks("ok");
+        t.run("disks|adopt|12ab:34cd", "").unwrap();
+        assert_eq!(now(), ["data2/Photos", "data/Kept", "data/Music", "data2/Gone"]);
+    }
+
     #[test]
     fn notes_and_retry() {
         let t = Tree::new("notes");
@@ -1651,6 +1825,16 @@ mod with_programs {
         assert_eq!(t.run("disks|retry", "").unwrap_err(), long);
         t.tool("/usr/lib/feather/disks", "case $1 in retry) echo 'mdadm: something else' >&2; exit 1 ;; esac");
         assert!(!t.run("disks|retry", "").unwrap_err().contains("eplace"));
+        // Not behind a repair that takes hours: it would hold up everything else. Another job is no reason
+        t.tool("/usr/lib/feather/disks", "case $1 in retry) echo again >> $R/calls ;; esac");
+        let job = t.0.try_lock("job").unwrap().unwrap();
+        t.put("/run/feather/job.json", r#"{"name":"disks","state":"run","text":"Opening your data"}"#);
+        let said = t.run("disks|retry", "").unwrap_err();
+        assert!(said.contains("busy: Opening your data") && !t.calls().contains(&"again".to_string()), "{said}");
+        t.put("/run/feather/job.json", r#"{"name":"usb","state":"run","text":"Copying"}"#);
+        t.run("disks|retry", "").unwrap();
+        assert!(t.calls().contains(&"again".to_string()));
+        drop(job);
     }
 
     #[test]

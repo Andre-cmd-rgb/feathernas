@@ -16,6 +16,7 @@ pub mod password;
 pub mod rules;
 pub mod settings;
 pub mod shares;
+pub mod tailscale;
 pub mod torrents;
 pub mod util;
 pub mod wire;
@@ -34,6 +35,7 @@ mod tests {
             "md1 : active raid1 sdb2[1](F) sda2[0]\n      9 blocks super 1.2 [2/1] [U_]\n      [=>..]  recovery = 12.6% (3/9) finish=127.5min speed=1K/sec\n",
             "[global]\n\tforce user = x ; y\n[A b]\n path = /a\nvalid users = a, b\n",
             "scrypt$10$8$1$00112233445566778899aabbccddeeff$00",
+            "on = yes\nserver = https://head.example.org:8443\n",
             "mode = fixed\naddress = 192.168.1.20/24\ngateway = 192.168.1.1\ndns = -\n",
         ];
         let odd: Vec<char> = "[]{}()=:;#%/\\\"\n\r\t -.,0é\u{202e}\0".chars().collect();
@@ -64,6 +66,9 @@ mod tests {
             }
             crate::settings::Settings::parse(&t);
             crate::settings::Net::parse(&t);
+            let c = crate::tailscale::Conf::parse(&t);
+            let _ = c.server();
+            assert_eq!(crate::tailscale::Conf::parse(&c.text()), c);
             if i % 100 == 3 {
                 crate::password::check("x", &t);
             }

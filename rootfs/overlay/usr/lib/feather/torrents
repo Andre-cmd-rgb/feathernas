@@ -40,12 +40,17 @@ run)
 	# The way can be changed only while Downloads is off. From here to the end of Transmission this lock says that it is on. What only
 	# waits or loads does not get it (8>&-), because it could outlive this script
 	umask 077
-	exec 8>> $run/torrents.lock
+	: >> $run/torrents.lock
+	exec 8< $run/torrents.lock # to read, which is enough for a lock
 	umask 022
 	flock 8
 	[ "$(conf on)" = yes ] || exit
 	read_way
-	mountpoint -q /srv/data || { say nodisk "The disks are not ready yet."; sleep 3 8>&-; exit; }
+	mountpoint -q /srv/data || {
+		if mountpoint -q /srv/data2; then say nodisk "The disk with the downloads is missing or does not work. The page Disks says what to do."; else say nodisk "The disks are not ready yet."; fi
+		sleep 3 8>&-
+		exit
+	}
 	[ -e /etc/feather/torrents.network ] || { say failed "Choose first how torrents should go out."; exec 8>&-; exec sleep 2147483647; }
 	# The file helper gets in with its group, Transmission only through its world, everybody else not at all. Before
 	# the program is there: links can wait in the list, and that is in here
@@ -60,9 +65,11 @@ run)
 	if ! $lib/part open torrents 2> $run/torrents.why 8>&-; then
 		say getting
 		$lib/part get torrents 2> $run/torrents.why 8>&- && $lib/part open torrents 2> $run/torrents.why 8>&- || {
+			code=$? again=600
+			[ $code != 3 ] || again=3600 # what came was whole, but not for this system. The same one would come again
 			cat $run/torrents.why
 			say failed "$(tail -n 1 $run/torrents.why | tr -d '"\\')"
-			sleep 600 8>&- # "Try again" on the page starts this again at once
+			sleep $again 8>&- # "Try again" on the page starts this again at once
 			exit
 		}
 	fi

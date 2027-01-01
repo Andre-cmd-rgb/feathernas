@@ -4,6 +4,7 @@
 //  - "swapoff" edits the fake /proc/swaps
 //  - "sync" and "blockdev" are only logged, in /ctl/flush: "number of writes so far, name, disk". "all" = every disk
 //  - whatever has to do with the disk named in /ctl/silent takes 100 s and fails, as with a disk that answers nothing
+//  - /ctl/unreadable "DEV SECTOR": "dd" gets everything in front of this sector, and then an error
 // Files in /ctl: cut "N MODE" (power fails at write N. Mode "late": it is done, but everything before it that was still in the
 // cache of a disk is lost), fault "N" (the next N flash writes flip a bit),
 // rot N (disk write N stores a wrong bit), n (write counter), log, off (power is off: nothing works any more)
@@ -116,6 +117,16 @@ int main(int argc, char **argv)
 			if (!strncmp(argv[i], "count=", 6)) count = atol(argv[i] + 6);
 		}
 	if ((in && !strcmp(in, silent)) || (out && !strcmp(out, silent))) { sleep(100); return 1; }
+	char worn[16] = "";
+	long long sector = 0, from = (long long)skip * bs;
+	if ((s = fopen("/ctl/unreadable", "r"))) { if (fscanf(s, "%15s %lld", worn, &sector) != 2) *worn = 0; fclose(s); }
+	if (in && !strcmp(in, worn) && sector * 512 >= from && (count < 0 || sector * 512 < from + (long long)count * bs)) {
+		int fi = open(in, O_RDONLY), fo = out ? open(out, O_WRONLY | O_CREAT | O_TRUNC, 0600) : 1;
+		long len = (sector * 512 - from) / bs * bs;
+		if ((out && !strncmp(out, "/dev/", 5)) || len > (long)sizeof buf || pread(fi, buf, len, from) != len || write(fo, buf, len) != len) _exit(98);
+		fprintf(stderr, "dd: %s: Input/output error\n", in);
+		return 1;
+	}
 	int flash = out && !strncmp(out, "/dev/mtd", 8);
 	if (!out || (!flash && strncmp(out, "/dev/sd", 7))) {
 		if (strstr(argv[0], "busybox")) argv[0] = "busybox"; // else: started under the name of a tool

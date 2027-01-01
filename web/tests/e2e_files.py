@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Files on the page, end to end: raw HTTP to the real featherd, which asks the real file helper. Called by e2e.sh.
 e2e_files.py PORT COOKIE TOKEN FOLDER PID_OF_THE_HELPER PID_OF_FEATHERD      FOLDER is the shared folder "Our photos" on the disk"""
-import hashlib, io, json, os, re, shutil, socket, struct, sys, time, zipfile
+import contextlib, hashlib, io, json, os, re, shutil, socket, struct, sys, time, zipfile
 
 port, (cookie, token, folder, helper, web) = int(sys.argv[1]), sys.argv[2:7]
 SHARE = "Our photos"
@@ -475,6 +475,18 @@ s.close()
 r = last(ask("undo", id=mine))
 n = len(os.listdir(on_disk("lots")))
 ok(r["ok"] and n == 30000 and not os.path.exists(on_disk("Recycle bin", "lots")), "Undo after Cancel brings everything back", (r, n))
+# The connection is lost in the middle of an Undo, and the page asks again
+mine = last(ask("del", "lots", names=[str(i) for i in range(4000)], how="bin"))["undo"]
+s, body = connect(), f"do=undo&id={mine}".encode()
+s.sendall(head("POST", "/api/files", len(body)) + body)
+end = time.time() + 30
+while (n := len(os.listdir(on_disk("lots")))) == 26000 and time.time() < end:
+    time.sleep(0.01)
+s.close()
+r = last(ask("undo", id=mine))
+ok(26000 < n and r["ok"] and len(os.listdir(on_disk("lots"))) == 30000, "a second Undo waits for the first one", (n, r, len(os.listdir(on_disk("lots")))))
+r = last(ask("undo", id=mine))
+ok(r["ok"] and len(os.listdir(on_disk("lots"))) == 30000, "and if the first one is finished by then, it is not too late", r)
 ask("del", names=["lots", "three"], how="gone")
 ask("del", "2026", names=["a.txt"], how="bin")
 ok(last(binned("back", ["2026", "a.txt"]))["ok"] and os.path.exists(on_disk("2026", "a.txt")), "back from the bin by hand", tree())
@@ -567,6 +579,30 @@ os.chown(on_disk("2026", "root only"), 0, 0), os.chmod(on_disk("2026", "root onl
 z = zipfile.ZipFile(io.BytesIO(send("GET", ticket(names=["2026"])).body))
 ok("2026/root only" not in z.namelist() and "2026/root only: " in z.read("NOT IN THIS ZIP.txt").decode() and "2026/a.txt" in z.namelist(), "a zip says what is not in it", z.namelist())
 os.remove(on_disk("2026", "root only"))
+# Nor do a folder that the helper may not open, a log that grows all the time, or more names than the list at the end has room for
+put(b"", "odd zip", "closed", "x"), put(b"A" * 30_000_000, "odd zip", "log"), put(b"z", "odd zip", "z", "z")
+ours()
+os.chown(on_disk("odd zip", "closed"), 0, 0), os.chmod(on_disk("odd zip", "closed"), 0o700)
+s = connect(small=True)
+s.sendall(head("GET", ticket(names=["odd zip"])))
+time.sleep(0.5)
+with open(on_disk("odd zip", "log"), "ab") as f:
+    f.write(b"one more line")
+r = Answer(s)
+z = zipfile.ZipFile(io.BytesIO(r.body)) if r.whole else None
+ok(z and z.testzip() is None and z.read("odd zip/z/z") == b"z" and "odd zip/closed: " in z.read("NOT IN THIS ZIP.txt").decode(), "a closed folder does not break the zip, and a note names it", (r.whole, len(r.body)))
+ok(z and "odd zip/log\r\n" in z.read("CHANGED MEANWHILE.txt").decode(), "nor does a file that grows meanwhile", z and z.namelist())
+deep = ["odd zip", *["x" * 250] * 14]
+os.makedirs(on_disk(*deep))
+for i in range(7100):
+    open(on_disk(*deep, str(i)), "w").close()
+ours()
+r = send("GET", ticket(names=["odd zip"]))
+z = zipfile.ZipFile(io.BytesIO(r.body)) if r.whole else None
+n = z and re.search(r"(\d+) more, because one zip has no room", z.read("NOT IN THIS ZIP.txt").decode())
+ok(n and 7000 < len(z.namelist()) < 7100 and len(z.namelist()) - 1 + int(n[1]) == 7100 + 14 + 6, "too many names: the zip is whole, and says how many are not in it", (r.whole, len(r.body), z and len(z.namelist())))
+ask("del", names=["odd zip"], how="gone")
+shutil.rmtree(on_disk("odd zip"), ignore_errors=True)
 put(b"A" * 60_000_000, "changing")
 ours()
 s = connect(small=True)
@@ -697,6 +733,8 @@ for _ in range(4):
 time.sleep(0.5)
 r = send("GET", t)
 ok(r.status == 503 and "retry-after" in r.headers and upload(b"x", "2026", "wait").status == 503, "no more than four files at once for one browser", r.status)
+r = ask("get", "2026", names=["a.txt"])
+ok(r.status == 400 and "still busy" in last(r)["text"] and "id" not in last(r), "and the page hears it before the browser asks for the fifth", r.body)
 start = time.time()
 ok(send("GET", "/api/live").status == 200 and last(ask("list", "2026"))["ok"] and time.time() - start < 5, "the page works meanwhile", time.time() - start)
 ok(not files_open(), "the helper holds nothing open for them", files_open())
@@ -710,6 +748,47 @@ s.sendall(head("GET", t) + head("GET", "/api/live"))
 r = Answer(s)
 ok(r.whole and len(r.body) == 60_000_000 and r.rest[60_000_000:].startswith(b"HTTP/1.1 200") or Answer(s).status == 200, "the connection can be used again after a file")
 ok(19 not in priorities() and len(priorities()) > 1, "with normal priority again", priorities())
+
+# --- Many devices ask for the page at once ---
+def login():
+    s, body = connect(source="127.0.0.77"), b"name=robin&password=wrong"
+    s.sendall(head("POST", "/api/login", len(body), who=None) + body)
+    return s
+
+
+def devices():
+    """Ten, and a browser opens up to six connections"""
+    all_ = []
+    for i in range(60):
+        all_.append(connect(source=f"127.0.1.{i % 10 + 1}"))
+        with contextlib.suppress(ConnectionError):
+            all_[-1].sendall(head("GET", "/", who=None))
+    return all_
+
+
+start = time.time()
+ok(Answer(login()).status == 403, "a wrong password")
+took = time.time() - start
+mine = login()
+time.sleep(took / 3)
+crowd = devices()
+ok(send("GET", "/api/live").status == 200, "who is signed in can use the page while many others ask for it")
+r = Answer(mine)
+ok(r.status == 403, "and signing in works meanwhile", (r.status, r.body, took))
+for s in crowd:
+    s.close()
+crowd = devices()
+mine.settimeout(10)
+try:
+    r = mine.recv(1)
+except ConnectionError:
+    r = b""
+except TimeoutError:
+    r = "still connected"
+ok(r == b"", "after a wrong password the place is free for others", r)
+for s in crowd:
+    s.close()
+time.sleep(0.5)
 start = time.time()
 ok(last(ask("del", names=["many", "film"], how="gone"))["ok"] and not any(p.startswith(b"many") for p in tree()), "18,000 files deleted for good")
 print(f"     in {time.time() - start:.1f} s, in the emulator")

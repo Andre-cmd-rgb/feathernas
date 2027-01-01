@@ -8,7 +8,6 @@
 # The chip erases 256 KB at once, and a power cut can leave any mixture in such a block. So whatever matters has a block of its own, and
 # the first block of a copy, with its header, is erased first and written last: in between there is no system at that place.
 
-mtd() { $BB sed -n "s/^mtd\([0-9]*\): .*\"$1\"\$/\1/p" /proc/mtd 2> /dev/null; } # name -> number
 SETUP=
 
 flash_get() { # PART FIRST-BLOCK COUNT: from the chip itself, not from memory (mtd, not mtdblock)

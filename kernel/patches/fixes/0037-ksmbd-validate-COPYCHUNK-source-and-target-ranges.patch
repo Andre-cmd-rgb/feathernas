@@ -1,0 +1,56 @@
+From 065fc16630f890485a01d58be25aa20616056875 Mon Sep 17 00:00:00 2001
+From: Alon Shakevsky <shakevsky@berkeley.edu>
+Date: Tue, 1 Sep 2026 00:05:31 +0000
+Subject: [PATCH] ksmbd: validate COPYCHUNK source and target ranges
+
+commit 0480cee8cc3cc906124d398a9779eda144de6b41 upstream.
+
+Both ranges of a chunk have to lie where a file can have data. Look at
+that before anything is calculated with them, locked or copied.
+
+[feathernas: backport to 6.18, which does not copy named streams]
+
+Signed-off-by: Alon Shakevsky <shakevsky@berkeley.edu>
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+---
+ fs/smb/server/vfs.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index 71089ed..6d3e387 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -2002,6 +2002,11 @@ out:
+ 	return ret;
+ }
+ 
++static bool ksmbd_vfs_copy_range_valid(loff_t offset, size_t len)
++{
++	return offset >= 0 && (loff_t)len <= MAX_LFS_FILESIZE - offset;
++}
++
+ int ksmbd_vfs_copy_file_ranges(struct ksmbd_work *work,
+ 			       struct ksmbd_file *src_fp,
+ 			       struct ksmbd_file *dst_fp,
+@@ -2040,6 +2045,10 @@ int ksmbd_vfs_copy_file_ranges(struct ksmbd_work *work,
+ 			dst_off = le64_to_cpu(chunks[i].TargetOffset);
+ 			len = le32_to_cpu(chunks[i].Length);
+ 
++			if (!ksmbd_vfs_copy_range_valid(src_off, len) ||
++			    !ksmbd_vfs_copy_range_valid(dst_off, len))
++				return -E2BIG;
++
+ 			if (check_lock_range(src_fp->filp, src_off,
+ 					     src_off + len - 1, READ))
+ 				return -EAGAIN;
+@@ -2056,6 +2065,10 @@ int ksmbd_vfs_copy_file_ranges(struct ksmbd_work *work,
+ 		dst_off = le64_to_cpu(chunks[i].TargetOffset);
+ 		len = le32_to_cpu(chunks[i].Length);
+ 
++		if (!ksmbd_vfs_copy_range_valid(src_off, len) ||
++		    !ksmbd_vfs_copy_range_valid(dst_off, len))
++			return -E2BIG;
++
+ 		if (src_off + len > src_file_size)
+ 			return -E2BIG;
+ 

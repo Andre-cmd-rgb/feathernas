@@ -14,6 +14,7 @@ shared folders for Windows, Mac and phones, and one web page to look after them.
 - **One page for everything:** files, people, disks, settings, and a recycle bin for 30 days.
 - **A USB stick is copied** when you press the button on the front, only what is new on it. Or open it on the page and choose what goes where.
 - **Torrents**, through your own VPN or without. Off until you switch them on.
+- **From anywhere**, through [Tailscale](docs/guide.md#from-anywhere-with-tailscale), without an open port in your router. Off until you switch it on. New: not tried on a real NAS yet.
 - **It looks after itself:** it runs from memory, so the disks can sleep. A system that hangs is restarted, and an update that does not work is
   undone. Updates are signed, and nothing is installed without a click.
 
@@ -50,18 +51,20 @@ Read the [installation guide](docs/install.md) from top to bottom before the fir
 Published versions are on the [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases). The [guide for every day](docs/guide.md) says what you can do with the NAS.
 
 ## Read this first
-1. **It erases your disks.** The setup page wipes the disks that you choose there. You type ERASE first.
+1. **It erases your disks.** The setup page wipes every disk that is in the two bays, it does not ask which one. You type ERASE first.
 2. **Your NAS can end up dead.** Most failures of the installation recover by themselves, or after you unplug the box. But not every case is covered, and
    without a serial cable there may be nothing you can do. [All known cases](boot/docs/boot-design.md#failure-table).
 3. **The web page has no encryption.** Someone who can listen in on your network can read your password while you
    sign in. Use it at home only.
-4. **The NAS does not belong on the internet.** Open no port for it in your router, above all not 80 and 445.
+4. **The NAS does not belong on the internet.** Open no port for it in your router, above all not 80 and 445. The way in from outside is
+   [Tailscale](docs/guide.md#from-anywhere-with-tailscale).
 5. **A mirror is not a backup.** It helps when a disk dies. It does not help when you delete a file, or when the
    NAS is stolen. Keep another copy somewhere else.
 6. **Wait a minute before you delete the original or cut the power.** A file that was copied in the last minute before a power cut can be
    missing or empty, although Windows showed no error. And if a disk does not answer any more, copies can stand still for some minutes: do
    not unplug the NAS then.
-7. **It asks GitHub for updates once a day**, so GitHub sees your internet address. It also gets the time from pool.ntp.org.
+7. **It asks GitHub for updates once a day**, so GitHub sees your internet address. It also gets the time from pool.ntp.org. If you switch on Tailscale, their
+   server sees it too, and which devices you have.
 8. **If you ever see a QNAP page, do not set anything up there.** Pull the plug and plug the NAS in again. While that page is there, anybody in your
    network can erase the disks **without a password**. This is possible until the last step of the installation. [When it appears, and what to
    do](docs/install.md#two-ways-to-lose-everything).
@@ -84,10 +87,10 @@ hangs was noticed and started again. A start that nobody confirmed was undone.
 - Downloads, for torrents, and the VPN for them
 - featherNAS in the flash memory. This ran with the start program of a real NAS, but without its flash chip
 
-**Not proven yet:** an installation with a published version by somebody who only has the guide, a Mac or a phone,
+**Not proven yet:** Tailscale, an installation with a published version by somebody who only has the guide, a Mac or a phone,
 copying from many computers at once, real disks that die, and weeks of normal use.
 
-**Not there:** encryption for the web page, access from outside your home, alerts by e-mail, copies to a backup disk,
+**Not there:** encryption for the web page, access from outside your home without Tailscale, alerts by e-mail, copies to a backup disk,
 IPv6, apps, a new password for the page without SSH if you have forgotten yours. People cannot get another name, only be removed and
 added again. Programs on a PC cannot make hard links in shared folders. What may come is in the [roadmap](docs/roadmap.md).
 
@@ -167,6 +170,7 @@ The result is `~/.cache/feathernas/out/feathernas-<version>.uimg`. Everything th
 | [web/](web/README.md) | the web page and the helper that makes the changes, in Rust |
 | [scripts/](scripts/README.md) | the quick checks and the builds of the kernel |
 | [tests/](tests/README.md) | start the whole system in an emulator and test it |
+| `parts/` | what a NAS only loads when somebody switches it on: [Downloads and Tailscale](docs/releases.md#parts) |
 | [bench/](bench/README.md) | measure file transfers and signing on the NAS |
 
 What has changed from version to version is in the [changelog](CHANGELOG.md).
@@ -176,6 +180,7 @@ What has changed from version to version is in the [changelog](CHANGELOG.md).
   system from the disk, with a marker that is used up before the start.
 - [DrMeosch/ts219p-kernel](https://github.com/DrMeosch/ts219p-kernel): facts about the board.
 - qcontrol by Martin Michlmayr and Ian Campbell: how to talk to the chip that runs the fan and the lights.
+- Tailscale is a service of Tailscale Inc.; featherNAS is not made or endorsed by them. Their code is free, and it is in the part that brings the NAS into their network.
 - The authors of Linux, ksmbd and ksmbd-tools, Buildroot, BusyBox, musl, mdadm, e2fsprogs, nftables, dropbear,
   wsdd2, mdnsd, Monocypher, the RustCrypto crates and [all other parts](docs/licences.md). Patches that come from others name their authors.
 
@@ -184,4 +189,4 @@ What has changed from version to version is in the [changelog](CHANGELOG.md).
   line: some tools in `bench/` are GPL-2.0 only.
 - The kernel patches in `kernel/patches/`: GPL-2.0 only, like Linux itself.
 - An image also contains parts from others, under their own licences: [the list](docs/licences.md). Every release has the source and the
-  licence text of all of them in one file, for example `feathernas-v1.0.0-sources.tar`.
+  licence text of all of them, for example in `feathernas-v1.0.0-sources.tar`. The programs for Downloads and Tailscale have such a file of their own.

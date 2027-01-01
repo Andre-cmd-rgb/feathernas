@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The tests on the twin: which, on which computer, and one report of all. What starts and judges them is .github/scripts/emulator-tests.py.
 
-  run.py jobs                    jobs=["1", "2", ...] for the workflow, one computer each
+  run.py jobs                    jobs=["1", "2", ...] for the workflow, one computer each, parts=[...] and with_part=[...]: those that a test needs
   run.py run JOB IMAGE WORK OUT  the tests of one computer -> OUT/tests/. What is red runs a second time with a slower clock, and what is red then as well
                                  gets a status red/twin/NAME on the commit at once. JOB can also be a list of tests, "setup smb"
   run.py report FOLDER           FOLDER/**/*.json -> a report in Markdown. Fails if a test was red or has no result
@@ -28,7 +28,8 @@ emulator_tests.faster_clock = lambda work: None
 # Four emulators at a time, each with a clock that goes eight times faster: that is what four processors can do. With six at a time some tests hit
 # their time limits
 COMPUTERS = 10
-PART = "TORRENTS_IMAGE"  # the tests that need the program for downloads have a computer of their own, "downloads"
+# The tests that need a part of the system have a computer of their own for each, called like the part
+PART_OF = {f"{p.upper()}_IMAGE": p for p in emulator_tests.PARTS}
 WARP, LANES = 8, 4
 # If the computer stands still for one second, which happens at GitHub, eight are over for the NAS, and it misses a time limit of ten without any fault. So
 # a red test gets a second try with a slower clock and more of the processor. A fault is still there then. The report names both tries. If more than
@@ -39,7 +40,7 @@ SECOND = "Only passed at the second try, with a slower clock. The first one"
 
 def tests():
     """name -> what else it needs, of all that the twin can run. No older version was ever built for a PC, so the tests that need one are not here"""
-    return {n: need for n, (_, need) in emulator_tests.functions()[1].items() if need in (None, PART)}
+    return {n: need for n, (_, need) in emulator_tests.functions()[1].items() if need is None or need in PART_OF}
 
 
 def share():
@@ -53,7 +54,7 @@ def share():
 
 
 def run(job, image, work, out):
-    names = [n for n, need in tests().items() if need == PART] if job == "downloads" else share().get(job) or job.split()
+    names = [n for n, need in tests().items() if need and PART_OF[need] == job] or share().get(job) or job.split()
     red = {}  # name -> why
     # A name of its own: the ARM board may run the same test for the same commit
     say = lambda r: (status.passed if r["ok"] else lambda name: status.red(name, r["why"]))("twin/" + r["name"])
@@ -148,7 +149,8 @@ def report(folder):
 if __name__ == "__main__":
     what, args = (sys.argv + [""])[1], sys.argv[2:]
     if what == "jobs":
-        print("jobs=" + json.dumps(list(share())))
+        needed = {PART_OF[need] for need in tests().values() if need}
+        print(f"jobs={json.dumps(list(share()))}\nparts={json.dumps(emulator_tests.PARTS)}\nwith_part={json.dumps(sorted(needed))}")
     elif what == "run" and len(args) == 4:
         run(*args)
     elif what == "report" and args:
