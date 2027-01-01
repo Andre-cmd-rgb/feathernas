@@ -371,7 +371,9 @@ fn own(p: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
     use std::os::unix::fs::{fchown, PermissionsExt};
     let (f, _) = hold(p)?;
     fchown(&f, Some(uid), Some(gid))?;
-    f.set_permissions(fs::Permissions::from_mode(0o770))
+    f.set_permissions(fs::Permissions::from_mode(0o770))?;
+    // The settings do not go through this file system. After a power cut they would name a folder that is not there
+    f.sync_all()
 }
 
 #[cfg(not(unix))]

@@ -15,6 +15,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **The page opens by the name of the NAS while it starts**, and says that it starts. Before, this only worked with its address.
 - **Signing in also works while very many devices ask for the page at once.**
 - **The button on the front answers within seconds,** whatever else is waiting for the NAS.
+- **A new shared folder is still there after a power cut** right behind it. Its name could be in the list, but not the folder on the disk.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.

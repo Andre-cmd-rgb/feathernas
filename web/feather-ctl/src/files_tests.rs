@@ -2,6 +2,7 @@
 
 use crate::env::Env;
 use crate::files::{answer, is_it, seek_for};
+use feather_common::cmd::Cmd;
 use feather_common::files::{how, step, Ask, Name, Say, Talk, Word, GONE, TAKEN};
 use feather_common::kernel::no_umask;
 use std::collections::BTreeSet;
@@ -1371,6 +1372,38 @@ fn the_bin_on_a_full_disk() {
     assert!(run(&["umount"], n.at("")));
     tried.unwrap();
     assert!(said.iter().all(|t| t == "There is not enough space on the disk."), "{said:?}");
+}
+
+/// The power goes as soon as the page has said that there is a new share. Its settings are on the disk then, so its folder has to be there as well.
+/// Needs root
+#[test]
+fn a_new_share_after_a_power_cut() {
+    let n = Nas::new("cut");
+    let root = &n.0.root;
+    let run = |args: &[&str]| std::process::Command::new(args[0]).args(&args[1..]).status().is_ok_and(|s| s.success());
+    let [disk, copy, data, again] = ["disk", "copy", "srv/data", "again"].map(|p| root.join(p).into_os_string().into_string().unwrap());
+    for d in ["again", "proc/self", "run/feather", "etc/feather"] {
+        fs::create_dir_all(root.join(d)).unwrap();
+    }
+    fs::File::create(&disk).unwrap().set_len(16 << 20).unwrap();
+    // By itself, the journal is written only after five minutes, so not while this runs
+    if !run(&["mkfs.ext4", "-q", "-F", &disk]) || !run(&["mount", "-o", "loop,commit=300", &disk, &data]) {
+        return println!("SKIPPED: cannot mount");
+    }
+    let synced = run(&["sync", "-f", &data]);
+    // SAFETY: no preconditions.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    fs::write(root.join("etc/passwd"), format!("feather-files:x:{uid}:{gid}::/:/bin/false\n")).unwrap();
+    fs::write(root.join("etc/group"), format!("feather-files:x:{gid}:\n")).unwrap();
+    fs::write(root.join("proc/self/mountinfo"), "20 1 9:1 / /srv/data rw,noatime - ext4 /dev/md0 rw\n").unwrap();
+    let said = Cmd::parse(&["share", "add", "New"]).and_then(|c| crate::ops::run(&n.0, &c, ""));
+    fs::copy(&disk, &copy).unwrap();
+    assert!(run(&["umount", &data]));
+    assert!(synced && said.as_ref().is_ok_and(|t| t.is_empty()), "{said:?}");
+    assert!(run(&["mount", "-o", "loop", &copy, &again]));
+    let m = fs::metadata(root.join("again/New")).map(|m| (m.is_dir(), m.mode() & 0o7777));
+    assert!(run(&["umount", &again]));
+    assert!(matches!(m, Ok((true, 0o770))), "{m:?}");
 }
 
 /// A disk of its own with 2 MB. Needs root
