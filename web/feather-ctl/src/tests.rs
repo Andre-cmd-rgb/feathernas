@@ -838,7 +838,7 @@ mod with_programs {
 
     /// Accounts, access and settings, and what is told about them
     fn everything(t: &Tree) -> Vec<Option<String>> {
-        ["/etc/ksmbd/ksmbdpwd.db", CONF, "/etc/hostname", "/etc/feather/look", "/etc/feather/usb", "/etc/feather/signing", "/etc/feather/network", "/etc/feather/network.wanted", "/etc/passwd", "/etc/group", feather_common::torrents::CONF, feather_common::torrents::NETWORK, crate::vpn::CONF]
+        ["/etc/ksmbd/ksmbdpwd.db", CONF, "/etc/hostname", "/etc/feather/look", "/etc/feather/usb", "/etc/feather/signing", "/etc/feather/network", "/etc/feather/network.wanted", "/etc/passwd", "/etc/group", feather_common::torrents::CONF, feather_common::torrents::NETWORK, crate::vpn::CONF, feather_common::tailscale::CONF, feather_common::tailscale::IDENTITY]
             .iter()
             .map(|f| t.0.read(f))
             .collect()
@@ -875,6 +875,10 @@ mod with_programs {
         for (f, text) in [(feather_common::torrents::CONF, "on = yes\n"), (feather_common::torrents::NETWORK, "vpn\n"), (crate::vpn::CONF, "key = x\n")] {
             t.put(f, text);
         }
+        // And the NAS in a tailnet of that person
+        t.put("/etc/sv/tailscale/run", "");
+        t.put(feather_common::tailscale::CONF, "on = yes\n");
+        t.put(feather_common::tailscale::IDENTITY, "{}");
         assert!(everything(&t) != before);
         let _ = fs::remove_file(t.0.path("/calls"));
         assert!(!press(&t, 1100, 1, 5));
@@ -884,6 +888,7 @@ mod with_programs {
         let at = |what: &str| calls.iter().position(|c| c.ends_with(what)).unwrap_or_else(|| panic!("no {what}: {calls:?}"));
         assert!(at("force-stop web") < at("force-stop files") && at("force-stop files") < at("restart ksmbd") && at("restart ksmbd") < at("start web"), "{calls:?}");
         assert!(at("force-stop torrents") < at("force-restart vpn") && at("force-restart vpn") < at("start torrents"), "{calls:?}");
+        assert!(at("force-stop tailscale") < at("force-restart tailscale") && !t.0.has(feather_common::tailscale::IDENTITY), "{calls:?}");
         assert_eq!(t.json("downloads").get("network").as_str(), Some("none"));
         assert!(!t.0.has("/run/feather/alerts/start-over") && !t.0.has("/etc/feather/claimed"));
     }
@@ -1123,13 +1128,35 @@ mod with_programs {
         assert_eq!(everything(&t), before);
     }
 
+    /// Before the first login somebody had switched Tailscale on in the shell. That one comes back, and only root reads it
+    #[test]
+    fn five_presses_bring_the_older_tailnet_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = prepared("tailnets");
+        t.put("/etc/sv/tailscale/run", "");
+        let files = [(feather_common::tailscale::CONF, "on = yes\n"), (feather_common::tailscale::IDENTITY, "{\"state\":{\"a\":\"AAAA\"}}")];
+        files.iter().for_each(|(f, text)| t.put(f, text));
+        let before = everything(&t);
+        claim(&t, 1000);
+        fs::remove_file(t.0.path(files[1].0)).unwrap();
+        t.put(files[0].0, "on = no\n");
+        t.put("/stubborn", "tailscale\n");
+        press(&t, 1100, 1, 4);
+        t.put("/proc/uptime", "1104.0 1.0\n");
+        assert!(ops::button(&t.0, t.0.uptime(), &|| ()).is_err(), "it has not ended, so nobody says that it worked");
+        assert_eq!(everything(&t), before);
+        for (f, _) in files {
+            assert_eq!(fs::metadata(t.0.path(f)).unwrap().permissions().mode() & 0o777, 0o600, "{f}");
+        }
+    }
+
     #[test]
     fn without_an_owner_the_page_gets_almost_nothing() {
         let c = |args: &str| crate::serve::without_owner(&Cmd::parse(&args.split('|').collect::<Vec<_>>()).unwrap());
         for yes in ["admin|setup|robin", "start|keep", "network|keep"] {
             assert!(c(yes), "{yes}");
         }
-        for no in ["user|add|tom", "user|passwd|tom", "share|add|A", "share|access|A|tom=write", "share|remove|A", "admin|passwd", "name|x", "power|off", "disks|scan", "setup|finish", "look|midnight"] {
+        for no in ["user|add|tom", "user|passwd|tom", "share|add|A", "share|access|A|tom=write", "share|remove|A", "admin|passwd", "name|x", "power|off", "disks|scan", "setup|finish", "look|midnight", "tailscale|on", "tailscale|login"] {
             assert!(!c(no), "{no}");
         }
     }
