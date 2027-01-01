@@ -12,6 +12,8 @@ use std::path::PathBuf;
 const MOUNTED: &str = "20 1 9:1 / /srv/data rw,noatime - ext4 /dev/md1 rw\n";
 
 mod rules;
+#[cfg(target_os = "linux")]
+mod tailscale;
 mod torrents;
 
 struct Tree(Env);

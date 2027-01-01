@@ -39,9 +39,17 @@ pub const TRIAL: &str = "/run/feather/network.good";
 /// any more
 const END: &str = "/sys/class/ksmbd-control/end_sessions";
 const SHORT: Duration = Duration::from_secs(20);
+pub const NOT_KEPT: &str = "Done. But the NAS could not store its settings, so the change may be lost at the next start.";
 
 pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
     let secrets = secret_lines(stdin, cmd.secrets())?;
+    // Takes the lock itself: signing out waits for a server, and the service needs the lock meanwhile
+    if let Cmd::Tailscale(t) = cmd {
+        #[cfg(target_os = "linux")]
+        return crate::tailscale::run(env, t);
+        #[cfg(not(target_os = "linux"))]
+        return Err(format!("{t:?}: only on the NAS.").into());
+    }
     let _lock = env.lock()?;
     // These have nothing to do with people and file sharing, and one comes for each download
     if let Cmd::Torrents(d) = cmd {
@@ -114,7 +122,7 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         Cmd::PowerRestart => power(env, "reboot"),
         Cmd::PowerOff => power(env, "poweroff"),
         Cmd::RescueOnce => rescue(env),
-        Cmd::Torrents(_) | Cmd::UsbStop => Ok(String::new()),
+        Cmd::Torrents(_) | Cmd::Tailscale(_) | Cmd::UsbStop => Ok(String::new()),
         #[cfg(target_os = "linux")]
         Cmd::Vpn(v) => crate::vpn::run(env, v, secrets.first().unwrap_or(&"")),
         #[cfg(not(target_os = "linux"))]
@@ -135,7 +143,7 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
     }
     match r {
         Ok(m) if !keep(env) && m.is_empty() => {
-            Ok("Done. But the NAS could not store its settings, so the change may be lost at the next start.".into())
+            Ok(NOT_KEPT.into())
         }
         r => r,
     }
@@ -1306,7 +1314,7 @@ fn update_install(env: &Env) -> Res<String> {
         return Err(NO_UPDATES.into());
     }
     job::start(env, "update", "Downloading and checking the update", |env, _| {
-        let r = own_downloads(env).and_then(|()| env.run("update", &["install"], Duration::from_secs(3600)).ok_or(NO_UPDATES.into()));
+        let r = own_downloads(env).and_then(|()| env.run("update", &["install"], Duration::from_secs(2 * 3600)).ok_or(NO_UPDATES.into()));
         // Also after a failure
         for f in DOWNLOADS {
             let _ = fs::remove_file(env.path(f));
@@ -1599,6 +1607,7 @@ pub fn publish(env: &Env) -> Res<()> {
         "can_rescue": Json::Bool(env.tool("rescue-once").is_some() && !matches!(update.get("slot").as_str(), Some("1" | "2")) && !env.has("/run/feather/alerts/flash")),
         "can_update": Json::Bool(env.tool("update").is_some()),
         "can_bin": Json::Bool(has_bin(env)),
+        "can_tailscale": Json::Bool(env.has(feather_common::tailscale::KIND)),
         "can_rules": Json::Bool(folders::known(env)),
         "people": Json::Obj(folders::people(env).into_iter().map(|(p, n)| (p, Json::num(n))).collect()),
         "can_address": Json::Bool(env.tool("network").is_some()),

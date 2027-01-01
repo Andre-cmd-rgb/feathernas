@@ -82,7 +82,7 @@ fn synced() -> bool {
 /// WireGuard's servers refuse a client whose clock is behind its last visit, and certificates have a date. A clock before the
 /// day this system was built is wrong for sure. A time server is believed. If none answers for a minute, the clock chip is good
 /// enough, unless it is behind the time at which the file came.
-fn clock_is_right(env: &Env, made: u64, waited: Duration) -> bool {
+pub fn clock_is_right(env: &Env, made: u64, waited: Duration) -> bool {
     let built = env.read("/etc/feather-release").and_then(|t| t.lines().find_map(|l| l.strip_prefix("BUILT=")?.parse().ok())).unwrap_or(0);
     now() >= built && (synced() || (now() >= made && waited > Duration::from_secs(60)))
 }
@@ -121,12 +121,17 @@ fn has_router(env: &Env) -> bool {
 
 /// Processes of the torrent program
 pub fn programs(env: &Env) -> Vec<u32> {
+    programs_of(env, USER)
+}
+
+/// Processes of a user that has only one program
+pub fn programs_of(env: &Env, user: u32) -> Vec<u32> {
     let all = fs::read_dir(env.path("/proc")).into_iter().flatten().flatten();
     all.filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
         .filter(|p| {
             let t = env.read(&format!("/proc/{p}/status")).unwrap_or_default();
             let ids = t.lines().find_map(|l| l.strip_prefix("Uid:")).unwrap_or("");
-            ids.split_whitespace().any(|u| u.parse() == Ok(USER))
+            ids.split_whitespace().any(|u| u.parse() == Ok(user))
         })
         .collect()
 }

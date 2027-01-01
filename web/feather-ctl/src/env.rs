@@ -29,7 +29,7 @@ impl Ran {
     pub fn why(&self, else_say: &str) -> Msg {
         // Whole: the longest ones say which disk must not be erased, and a half sentence would be taken for no reason at all
         let l = line(&self.err, 2000);
-        if self.code.is_some() && l.ends_with('.') { l.into() } else { else_say.to_string().into() }
+        if self.code.is_some() && l.ends_with(['.', '?']) { l.into() } else { else_say.to_string().into() }
     }
 }
 

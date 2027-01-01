@@ -396,6 +396,8 @@ What is done against the two attackers we planned for:
   the file helper, also in folders with rules of their own: the owner may do all this on the page, and the helper cannot know who asks.
   What they cannot do that way: get out of the shared folders, read passwords or settings, or start programs.
 - An update is kept in files that only root can open while it is checked and stored.
+- It can switch Tailscale on and sees the link, so it could take the NAS into a tailnet of somebody else. From there nobody gets more than from home: the same
+  page and the same folders, with the same passwords.
 - Disks can only be erased with a token for exactly the disks that were shown, once, within 15 minutes, with the
   word ERASE, and after the setup with the password.
 

@@ -186,8 +186,8 @@ fn run_one(env: &Env, c: &Cmd, web: bool, stdin: &str) -> Res<String> {
     }
     // Secrets are never part of the arguments
     if !matches!(c, Cmd::DisksCreate { .. }) {
-        // What somebody loads is nobody's business, also not in the log
-        let words = if matches!(c, Cmd::Torrents(_)) { 2 } else { usize::MAX };
+        // What somebody loads is nobody's business, also not in the log. The same with a control server of his own
+        let words = if matches!(c, Cmd::Torrents(_) | Cmd::Tailscale(_)) { 2 } else { usize::MAX };
         let line = c.args().into_iter().take(words).collect::<Vec<_>>().join(" ").replace(char::is_control, "?");
         feather_common::log!("feather-ctl: {line}");
     }
