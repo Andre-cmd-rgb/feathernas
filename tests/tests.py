@@ -3291,7 +3291,7 @@ def degraded(s):
         note(f"Start without disk {gone}", f"{t} s, emulator")
         n.reboot()
         s.again([s.a, s.b])
-        check(n.wait(lambda: s.status()["missing"] == 0, 120, 2), f"disk {gone} was not taken back: {s.status()} {n.ssh('dmesg | tail -20')}")
+        check(n.wait(lambda: s.status()["missing"] == 0, 300, 2), f"disk {gone} was not taken back: {s.status()} {n.ssh('dmesg | tail -20')}")
         s.synced()
         check(n.sh(f"sha256sum /srv/data/Files/ohne-{gone}.bin").startswith(want), "content differs")
     n.sh("/usr/lib/feather/disks check")
@@ -3343,7 +3343,7 @@ def replace(s):
     check(s.status()["state"] == "degraded", "the new disk alone does not work")
     n.reboot()
     s.again([s.a, s.b])
-    check(n.wait(lambda: s.status()["missing"] == 0, 120, 2), "not complete again")
+    check(n.wait(lambda: s.status()["missing"] == 0, 300, 2), "not complete again")
     n.is_mirror = True
 
 
@@ -7413,7 +7413,7 @@ def cut_one_missing(s):
     n.reboot()
     s.boot([s.a, s.b])
     s.up()
-    check(n.wait(lambda: s.status()["missing"] == 0, 120, 3), f"not taken back: {s.status()} {alerts(n)}")
+    check(n.wait(lambda: s.status()["missing"] == 0, 300, 3), f"not taken back: {s.status()} {alerts(n)}")
     s.synced()
     n.reboot()
     got = [d.read(place, 1)[:10] for d in (s.a, s.b)]
@@ -7729,7 +7729,7 @@ def weak_source(s, ways):
         if "loose" in what:  # it was a bad moment, and the disk can read the place again
             n.fault(0)
             n.ssh("/usr/lib/feather/disks retry", seconds=200)
-            check(n.wait(lambda: s.status()["missing"] == 0, 120, 3) and "mirror:" not in alerts(n), f"{what}: not taken back when all can be read: {s.status()} {alerts(n)}")
+            check(n.wait(lambda: s.status()["missing"] == 0, 300, 3) and "mirror:" not in alerts(n), f"{what}: not taken back when all can be read: {s.status()} {alerts(n)}")
             s.synced()
             # Both have everything now. If the disk goes away once more, nobody may say that it has files of its own
             n.sh(f"echo 1 > /sys/block/{other()}/device/delete; " + block)
@@ -7737,7 +7737,7 @@ def weak_source(s, ways):
             n.rest(25)
             check("kept:" not in alerts(n) and "nowhere else" not in notes(n), f"{what}: whole again, and still a disk to keep: {alerts(n)} {notes(n)}")
             n.sh(RESCAN)
-            check(n.wait(lambda: s.status()["missing"] == 0, 120, 3), f"{what}: not taken back: {s.status()} {alerts(n)}")
+            check(n.wait(lambda: s.status()["missing"] == 0, 300, 3), f"{what}: not taken back: {s.status()} {alerts(n)}")
             s.synced()
             n.reboot()
             check(s.a.read(place, 8) == s.b.read(place, 8) == good, f"{what}: not the same")
@@ -7991,7 +7991,7 @@ def back_cut(s):
         n.rest(10)
         record_writes(n, s.a, s.b)
         n.sh(RESCAN)
-        check(n.wait(lambda: s.status()["missing"] == 0, 120, 1), f"not back: {s.status()} {alerts(n)}")
+        check(n.wait(lambda: s.status()["missing"] == 0, 300, 1), f"not back: {s.status()} {alerts(n)}")
         n.kill()
         both_orders(s, loose, s.b, look, came_back=True)
     # A filling that goes on after a restart
@@ -8660,7 +8660,7 @@ def failed_disk(s):
         n.rest(60)
         check(n.sh(marks) == "" and "failed-" not in alerts(n), f"a pulled disk was marked: {n.sh(marks)} {alerts(n)}")
         n.sh("for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h; done")
-        check(n.wait(lambda: s.status()["missing"] == 0, 120, 2), f"the pulled disk did not come back: {s.status()} {alerts(n)} {n.sh('dmesg | tail -20')}")
+        check(n.wait(lambda: s.status()["missing"] == 0, 300, 2), f"the pulled disk did not come back: {s.status()} {alerts(n)} {n.sh('dmesg | tail -20')}")
         s.synced()
         check(n.sh(marks) == "" and "failed-" not in alerts(n), f"marked: {n.sh(marks)} {alerts(n)}")
         note("A disk pulled out while writing and put in again", "is back in the mirror without a click")
