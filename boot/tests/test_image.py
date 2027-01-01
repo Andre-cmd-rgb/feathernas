@@ -870,7 +870,7 @@ def spare_cases(b):
     before = area("one"), area("two")
     check("boot-ctl disk in a trial: no copy is planned", b.ctl("disk sda", env=slow) == 0 and not ways(), (b.out, ways()))
     time.sleep(3)
-    check("  and none is made", (flags("one")[1], flags("two")[1]) == ("", "") and slot("one", "b") == slot("two", "b") == before[0][at["SLOT_b"] * 512:][:len(v1)], b.out)
+    check("  and none is made", (flags("one")[1], flags("two")[1]) == ("", "") and [slot(x, "b") for x in ("one", "two")] == [x[at["SLOT_b"] * 512:][:len(v1)] for x in before], b.out)
     for cmd, want in (("rescue", ("QTS",)), ("good", ("OURS", 1, True, "a"))):
         fresh(big)
         b.power_on(), b.ctl("good", env=slow)
