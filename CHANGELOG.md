@@ -23,6 +23,8 @@ What people who use or build featherNAS notice. The newest release is at the top
   with a number behind its name.
 - **A download without a name of its own arrives complete.** Some torrents name only their files. Just one of these came into your folder, the page said
   "ready", and the others were deleted. Now all of them come, in a folder that is called by the number of the torrent.
+- **One download no longer stops the page for all others.** If a tracker answered with letters of another country, all downloads were shown as waiting, and
+  finished ones did not get into their folder.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.
