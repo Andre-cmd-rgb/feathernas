@@ -629,7 +629,7 @@ save() {
 	files_now > $tmp/files.now
 	pack $number || {
 		if [ "$size" -gt $limit ]; then say alerts/settings "The settings have become too large to be stored, so the last changes are gone after a restart. Take back what you have added last, for example a long key or a folder."
-		else say alerts/settings "The settings could not be stored."; fi
+		else say alerts/settings "The settings could not be stored, so the last changes are gone after a restart. Make the last change once more. If this message stays, look at the page Disks: a disk may be failing."; fi
 		return 1
 	}
 	# From here on, some places may have the new ones and others not. Until all have the same, no state counts as stored, also not the one from before:
@@ -653,7 +653,7 @@ save() {
 		case $failed in *" $p "*) continue ;; esac
 		! chosen "$p" || { grep -vx "$(number_of "${p#disk:}")" $run/settings.taken > $tmp/taken; mv $tmp/taken $run/settings.taken; }
 	done
-	[ $good -gt 0 ] || { say alerts/settings "The settings could not be stored."; return 1; }
+	[ $good -gt 0 ] || { say alerts/settings "The settings could not be stored, so the last changes are gone after a restart. Make the last change once more. If this message stays, look at the page Disks: a disk may be failing."; return 1; }
 	[ -n "$late" ] || rm -f /run/feather/alerts/settings-late
 	rm -f /run/feather/alerts/settings-lost
 	if [ $bad = 0 ]; then rm -f /run/feather/alerts/settings

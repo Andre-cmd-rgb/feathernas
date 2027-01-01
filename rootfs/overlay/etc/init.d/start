@@ -27,7 +27,7 @@ fi
 
 # The firewall is up before the network
 modprobe -q -a nf_tables ksmbd
-nft -f /etc/nftables.conf || echo "The firewall could not be started." > $run/alerts/firewall
+nft -f /etc/nftables.conf || echo "The firewall could not be started. Restart the NAS. If this message comes back, go back to the version before, in the Settings." > $run/alerts/firewall
 
 # The last messages before a crash. More of them than the usual 10 KB
 mount -t pstore -o kmsg_bytes=65536 pstore /sys/fs/pstore 2> /dev/null

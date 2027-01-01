@@ -50,6 +50,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **"Keep my files" says how the old folders come back.** If the settings are gone, the NAS does not know any more which folders were shared. The setup said
   "Make your first folder", as if nothing were there. Now it asks for the names that they had.
 - **The page says what to do when the fan does not turn,** and the drawing of the NAS shows the red light that the real one has. It only said "The fan does not answer", in yellow.
+- **More messages say what to do next:** when file sharing does not run, when the settings cannot be stored, and when the firewall or the new version has a problem.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.

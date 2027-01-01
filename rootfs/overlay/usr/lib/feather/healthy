@@ -57,7 +57,7 @@ if slot && ! /usr/lib/feather/boot-ctl good; then
 		done
 		rm -f /run/feather/alerts/boot
 	else
-		echo "The next start may use an older version, because this one could not be confirmed." > $run/alerts/boot
+		echo "The next start may use an older version, because this one could not be confirmed. Look at the page Disks: a disk may be failing." > $run/alerts/boot
 	fi
 fi
 date +%s > $run/healthy

@@ -642,7 +642,7 @@ function worries() {
     if (used / all > .9) warn.push(['The disks are nearly full. ' + space(all - used) + ' left.', 'folders']);
   });
   if (!live.fan) bad.push(['The fan does not turn. Shut the NAS down and look at it: without it the disks get too hot.']);
-  if (c.sharing === false) bad.push(['File sharing is not running. Nobody can open the folders.', 'settings']);
+  if (c.sharing === false) bad.push(['File sharing is not running. Nobody can open the folders. Restart the NAS, in the Settings.', 'settings']);
   if (c.bad_line) bad.push(['The file-sharing settings have a mistake in line ' + c.bad_line + '. Nobody can open the folders.']);
   if (c.update_state === 'rolled-back') warn.push(['The last update did not start properly, or the NAS was switched off before its first start. The version before is running.', 'settings']);
   const u = noUpdates();

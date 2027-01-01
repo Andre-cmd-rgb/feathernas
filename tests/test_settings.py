@@ -1277,7 +1277,8 @@ def refused():
     n.power(bad=["mtdblock4"])
     check("the flash cannot be written: the disks have the new ones", (n.set("two"), n.restart(), n.text("etc/feather/value")), (0, "loaded", "two"))
     n.power(bad=["mtdblock4", "sda", "sdb"])
-    check("no place can be written: a message", (n.set("three"), n.text("run/feather/alerts/settings")), (1, "The settings could not be stored."))
+    check("no place can be written: a message that says what to do", (n.set("three"), n.text("run/feather/alerts/settings")), (1,
+          "The settings could not be stored, so the last changes are gone after a restart. Make the last change once more. If this message stays, look at the page Disks: a disk may be failing."))
     n.restart()
     n.power(bad=["sda"])
     check("forget: one disk refuses, and it says so", (n.run("forget"), "disk:sda" in n.out, n.restart()), (1, True, "new"))
