@@ -1716,8 +1716,12 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
     let files = || -> io::Result<(Dir, Option<Name>)> {
         let home = Dir::top(&env.path(&format!("{}/{}", torrents::HOME, way.name()))).map_err(|_| ErrorKind::Other)?;
         let d = home.dir(format!("files/{id}").as_bytes())?;
-        let n = all_names(&d)?.pop();
-        Ok((d, n))
+        let mut all = all_names(&d)?;
+        // Without a name of its own its files lie side by side. Then the folder with the number is the one with everything in it
+        if all.len() > 1 {
+            return Ok((home.dir(b"files")?, Some(id.into())));
+        }
+        Ok((d, all.pop()))
     };
     // What has the hidden name is deleted if all of it is ours. Everybody can open it, so there may be something of somebody else in it.
     // Then it stays, with a name that people see. The same if something comes while we look: that is newer than `seen`

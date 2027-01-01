@@ -21,6 +21,8 @@ What people who use or build featherNAS notice. The newest release is at the top
   closed, although the repair went on.
 - **Nothing stays behind under a hidden name** if "Replace" is interrupted, by somebody else or by a power cut. Such a file is beside the other one,
   with a number behind its name.
+- **A download without a name of its own arrives complete.** Some torrents name only their files. Just one of these came into your folder, the page said
+  "ready", and the others were deleted. Now all of them come, in a folder that is called by the number of the torrent.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.

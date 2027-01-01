@@ -1752,6 +1752,79 @@ fn only_the_same_files_count() {
     }
 }
 
+/// A torrent without a name has its files side by side. All of them are handed over, or Transmission's own ones must stay
+#[test]
+fn a_download_without_a_name() {
+    for copy in [false, true] {
+        let n = album("noname", copy);
+        let from = format!(".feather/torrents/open/files/{ALBUM}");
+        fs::remove_dir_all(n.at(&format!("{from}/Album"))).unwrap();
+        for f in ["1.txt", "2.txt", "sub/3.txt"] {
+            n.put(&format!("{from}/{f}"), "loaded");
+            fs::set_permissions(n.at(&format!("{from}/{f}")), fs::Permissions::from_mode(if copy { 0o666 } else { 0o664 })).unwrap();
+        }
+        let what = album_step(&n, step::MAKE, 0);
+        assert_eq!(album_step(&n, step::NAME, what), what);
+        assert_eq!(n.tree(&format!("Photos/In/{ALBUM}")), ["1.txt", "2.txt", "sub/", "sub/3.txt"]);
+        assert_eq!(album_step(&n, step::CHECK, what), 1);
+        fs::remove_file(n.at(&format!("Photos/In/{ALBUM}/1.txt"))).unwrap();
+        assert_eq!(album_step(&n, step::CHECK, what), 2);
+    }
+}
+
+/// As after a start: the disk is there, and the album is on the list
+fn on_the_list(n: &Nas, more: &str) {
+    for (f, text) in [("proc/self/mountinfo", "1 2 3 / /srv/data rw\n"), ("run/feather/x", "")] {
+        fs::create_dir_all(n.0.root.join(f).parent().unwrap()).unwrap();
+        fs::write(n.0.root.join(f), text).unwrap();
+    }
+    n.put(".feather/torrents/open/list", &format!(r#"{{"list":[{{"id":"{ALBUM}","share":"Photos","path":"In",{more}}}]}}"#));
+}
+
+/// The power fails while Transmission deletes its own files, at each step of that. Before, it moves them into a closed folder. The next
+/// start brings it to its end: nobody is asked, nothing is left, and the owner keeps all. Without a name, with one, and a single file
+#[test]
+fn deleted_by_half() {
+    let dir = format!(".feather/torrents/open/files/{ALBUM}");
+    let closed = format!("{dir}/Any__aB3xYz");
+    for (copy, files) in [&["1.txt", "2.txt", "sub/3.txt"][..], &["Album/1.txt", "Album/sub/2.txt"], &["film.mkv"]].into_iter().flat_map(|f| [(false, f), (true, f)]) {
+        let last = 2 * files.len() + 2;
+        for cut in 0..=last {
+            let n = album("half", copy);
+            fs::remove_dir_all(n.at(&format!("{dir}/Album"))).unwrap();
+            for f in files {
+                n.put(&format!("{dir}/{f}"), f);
+                fs::set_permissions(n.at(&format!("{dir}/{f}")), fs::Permissions::from_mode(if copy { 0o666 } else { 0o664 })).unwrap();
+            }
+            let what = album_step(&n, step::MAKE, 0);
+            album_step(&n, step::NAME, what);
+            let have = || n.tree("Photos/In").into_iter().map(|f| (n.text(&format!("Photos/In/{f}")), f)).collect::<Vec<_>>();
+            let before = have();
+            if cut > 0 {
+                fs::create_dir(n.at(&closed)).unwrap();
+                fs::set_permissions(n.at(&closed), fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            for f in files.iter().take(cut.saturating_sub(1)) {
+                fs::create_dir_all(n.at(&format!("{closed}/{f}")).parent().unwrap()).unwrap();
+                fs::rename(n.at(&format!("{dir}/{f}")), n.at(&format!("{closed}/{f}"))).unwrap();
+            }
+            for f in files.iter().take(cut.saturating_sub(1 + files.len())) {
+                fs::remove_file(n.at(&format!("{closed}/{f}"))).unwrap();
+            }
+            if cut == last {
+                fs::remove_dir_all(n.at(&closed)).unwrap();
+            }
+            on_the_list(&n, &format!(r#""stage":"ready","ino":{what}"#));
+            n.put(".feather/torrents/open/running", "yes\n");
+            crate::torrents::prepare(&n.0, "open").unwrap();
+            let why = format!("{files:?}, copy {copy}, step {cut}");
+            assert_eq!(album_step(&n, step::CHECK, what), 1, "{why}");
+            assert_eq!(n.has(&dir), cut == 0 || cut == last, "{why}");
+            assert_eq!(have(), before, "{why}");
+        }
+    }
+}
+
 /// What a hand-over has left behind when it broke off can be opened by everybody. What they put in there is not ours
 #[test]
 fn a_hidden_rest_takes_nothing_with_it() {

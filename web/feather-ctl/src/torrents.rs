@@ -448,6 +448,24 @@ mod hand {
         Ok(())
     }
 
+    /// Before Transmission deletes a download, it moves all of it into a folder `NAME__XXXXXX`, where nobody else can look in. It never comes
+    /// back to one that is left from a power cut. What a torrent brings along is not closed like this
+    fn closed(d: &Dir, n: &[u8]) -> bool {
+        n.len() >= 8 && n[n.len() - 8..].starts_with(b"__") && d.stat(n).is_ok_and(|s| s.is_dir() && s.mode & 0o777 == 0o700)
+    }
+
+    pub fn half_deleted(env: &Env, home: &str, id: &str) -> bool {
+        folder(env, home, id).is_ok_and(|d| inside(&d).is_ok_and(|all| all.iter().any(|n| closed(&d, n))))
+    }
+
+    /// Deletes what lies in there, or `all`. That folder is the last one: if the power fails again, it still says what was going on
+    pub fn finish(env: &Env, home: &str, id: &str, all: bool) -> io::Result<()> {
+        let d = folder(env, home, id)?;
+        let (last, first): (Vec<_>, Vec<_>) = inside(&d)?.into_iter().partition(|n| closed(&d, n));
+        first.iter().filter(|_| all).chain(&last).try_for_each(|n| remove(&d, n, 0))?;
+        d.sync()
+    }
+
     /// Deletes everything in this folder of ours
     pub fn empty(env: &Env, home: &str, dir: &str) -> io::Result<()> {
         let d = match Dir::top(&env.path(home))?.dir(dir.as_bytes()) {
@@ -524,7 +542,16 @@ pub fn prepare(env: &Env, begun: &str) -> Res<String> {
     };
     let mut all = list(env)?;
     let before = all.clone();
+    let mut half = vec![];
     for e in &mut all {
+        if !clean && hand::half_deleted(env, &home, &e.id) {
+            // The owner has all of a ready one, or did not want it any more. Of another one a part is missing now
+            half.push((e.id.clone(), e.stage == Stage::Ready));
+            e.kept = false;
+            if e.stage == Stage::Taken {
+                (e.stage, e.ino, e.dir, e.gone) = (Stage::Loading, 0, 0, false);
+            }
+        }
         if e.stage == Stage::Taking || !clean && e.stage == Stage::Loading {
             (e.stage, e.check) = (Stage::Loading, true);
         }
@@ -533,6 +560,13 @@ pub fn prepare(env: &Env, begun: &str) -> Res<String> {
     }
     if all != before {
         store(env, &all)?;
+    }
+    for (id, ready) in half {
+        match hand::finish(env, &home, &id, ready) {
+            Ok(()) if ready => hand::forget(env, &home, &id),
+            Ok(()) => {}
+            Err(e) => log!("feather-ctl: a download that was being deleted when the power failed: {e}"),
+        }
     }
     all.iter().filter(|e| e.stage == Stage::Loading && e.check).for_each(|e| fresh(env, &e.id));
     let bad = |what: &'static str| move |e: std::io::Error| failed(what, &e);
