@@ -554,7 +554,7 @@ def cut(snap, step, k, how):
         if n.flash()[:F.ENV] != OLD[:F.ENV] or n.flash()[0xC0000:0x200000] != OLD[0xC0000:0x200000]:
             return "something else was written", (step, k, how)
         if what == "qts":                       # its settings were cut: write them again under QTS, as in stage 1
-            return "", ""
+            return "", "qts", k
         if step == "back":
             if n.tool(*words) != 0 or n.flash() != OLD:
                 return "the way back does not go on", (k, how, n.out)
@@ -587,8 +587,12 @@ def cuts(before):
         if QUICK:
             hows = ("erase: random", "half written", "written")
         todo = [(before[step], step, k, how) for k in ks for how in hows]
-        bad = [r for r in each(cut, todo) if r[0]]
+        got = each(cut, todo)
+        bad = [r for r in got if r[0]]
         check("%d power cuts in step %s, %d writes: something always starts, and it goes on" % (len(todo), step, w), bad[:2], [])
+        # docs/flash-memory.md says so, under "Before you begin"
+        check("  QNAP's system starts %s" % ("only if the last write was cut, the one of U-Boot's settings" if step in ("env", "back") else "after none of them"),
+              {r[2] for r in got if r[1] == "qts"}, {w} if step in ("env", "back") else set())
 
 
 def one_place():

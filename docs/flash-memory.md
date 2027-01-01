@@ -31,6 +31,10 @@ The NAS starts without any disk, a disk that hangs cannot stop it from starting,
 **While a step writes, do not switch the NAS off.** If the power fails all the same, it starts from a disk or from the other copy, and you give the
 same command again. It goes on where it was. This was tried in the emulator at every single write.
 
+**One exception: step 3, and the very end of `flash-ctl back`.** They write the settings of the start program. If the power fails in that second, **QNAP's system starts, and
+at every start from then on.** Set nothing up on its page: that erases the disks. Nothing is lost. After step 3: go on as [Newer settings](install.md#newer-settings-for-an-installed-nas)
+says for a power cut during the write, at its end. When featherNAS runs again, do step 3 once more.
+
 ## The steps
 Each time first **look**, then **do**. Looking never writes anything:
 
