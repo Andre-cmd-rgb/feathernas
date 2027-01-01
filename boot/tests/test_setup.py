@@ -454,6 +454,62 @@ def memory(before):
         n.close()
 
 
+def forgotten(before):
+    """the settings are gone, and with them what flash-ctl remembers: somebody has begun from nothing, or they were lost. In the middle of the installation too"""
+    def lost(step, then=(), broken=(), disks=2):
+        """just before this step, or after it. broken: these copies have got a wrong bit"""
+        n = restored(before[step])
+        if disks == 1:
+            n.disks = ["sdb"]
+            shutil.rmtree(n.t + "/sys/block/sda")
+        if then:
+            assert n.tool(*write(then)) == 0, n.out
+            n.power()
+        for f in ("etc/feather/boot-flash", "stored"):
+            os.unlink(f"{n.t}/{f}")
+        chip = bytearray(n.flash())
+        for i in broken:
+            chip[F.COPY[i] + 300000] ^= 1
+        n.put("chip", bytes(chip))
+        return n
+
+    def ends_well(n):
+        """both copies, and everything else is as after every installation"""
+        ok = n.ctl("spare") == 0 and [M.system(n.flash(), i) for i in (1, 2)] == ["ours", "ours"] and n.step() == "" and "Complete" in n.out
+        ok = ok and n.boot() in ("copy 1", "copy 2") and n.flash()[:F.ENV] == OLD[:F.ENV] and n.flash()[0xC0000:0x200000] == OLD[0xC0000:0x200000]
+        return ok and n.tool("back", "--write") == 0 and n.flash() == OLD
+    for name, step, then, runs in (("after copy 2 was written, before the restart", "copy2", "copy2", "copy 2"), ("while copy 2 runs, and copy 1 was never written", "wrong", "", "copy 2"),
+                                   ("with the wrong byte in copy 1, before the restart", "wrong", "wrong", "copy 2"), ("with the wrong byte in copy 1, while copy 2 runs", "right", "", "copy 2"),
+                                   ("with copy 1 right, before its trial", "right", "right", "copy 1"), ("at the end", "back", "", "copy 1")):
+        n = lost(step, then)
+        half = M.system(n.flash(), 1) != "ours"
+        check("the settings are lost %s: it starts, and nobody has to do anything" % name, (n.boot(), n.step()), (runs, ""))
+        check("  it says what is not complete yet, and that goes by itself", ("copy 1 is not complete" in n.out, ends_well(n)), (half, True))
+        n.close()
+    for name, step, then, broken, disks in (("with copy 2 damaged and copy 1 never written", "copy2", "copy2", (2,), 2), ("with copy 2 damaged and the wrong byte in copy 1", "right", "", (2,), 2),
+                                            ("at the end, with both copies damaged", "back", "", (1, 2), 2), ("at the end, with both copies damaged and one disk", "back", "", (1, 2), 1)):
+        n = lost(step, then, broken, disks)
+        check("the settings are lost %s: a disk starts, and the next step is the repair" % name, (n.boot(), n.step()), ("disk", "repair"))
+        k = snapshot(n)
+        check("  then copy 2 starts, and the rest goes by itself", (n.tool("install", "--write"), n.boot(), ends_well(n)), (0, "copy 2", True))
+        n.close()
+        for at in range(1, 40):
+            n = restored(k)
+            if disks == 1:
+                n.disks = ["sdb"]
+                shutil.rmtree(n.t + "/sys/block/sda")
+            n.power(at, HOW[at % len(HOW)])
+            off = n.tool("install", "--write") == "off"
+            n.power()
+            if off:
+                check("  a power cut in that, write %d" % at, (n.boot(power=True) in ("disk", "copy 2"), n.tool("install", "--write"), n.boot(), ends_well(n)), (True, 0, "copy 2", True), quiet=True)
+            n.close()
+            if not off:
+                break
+        check("  %d power cuts in that" % (at - 1), at > 3)
+        shutil.rmtree(k[0])
+
+
 def snapshot(n):
     """files of the NAS as they are now"""
     to = tempfile.mkdtemp(prefix="feather-setup-")
@@ -576,6 +632,7 @@ if __name__ == "__main__":
     replaced(before)
     memory(before)
     both_damaged(before["back"])
+    forgotten(before)
     crashes(before)
     cuts(before)
     for snap in before.values():

@@ -126,7 +126,7 @@ step() { # sets STEP, and SAYS for the person
 			else STEP=copy2 SAYS="write our settings and copy 2. FROM HERE ON QNAP'S SYSTEM CANNOT START"; fi
 		elif [ "$last" = test ]; then STEP=env SAYS="write U-Boot's settings for two copies"
 		else STEP=test SAYS="write one block that nobody uses with its own content"; fi
-	elif [ -z "$FROM_FLASH" ] && [ -n "$(kept installed)" ]; then
+	elif [ -z "$FROM_FLASH" ] && { [ -n "$(kept installed)" ] || [ -z "$last" ]; }; then # no "last": the settings were forgotten or lost since
 		if [ "$last:$at" = "repair:$BOOT" ] && [ "$(copy_state 2)" = good ]; then SAYS="Restart now. It has to start from the flash memory, copy 2. Ten minutes later copy 1 is written again by itself."
 		elif [ "$(copy_state 1) $(copy_state 2)" = "good good" ]; then SAYS="Both copies are complete, but they did not start. Restart once. If a disk starts again, ask for help."
 		else STEP=repair SAYS="write copy 2 again, from the disk"; fi
@@ -142,7 +142,8 @@ step() { # sets STEP, and SAYS for the person
 			else STEP=right SAYS="write copy 1 right again: it did not start, or did not get well. Find out why first"; fi ;;
 		copy2) STEP=wrong SAYS="write copy 1 with one wrong byte on purpose. The next start has to notice it" ;;
 		repair) SAYS="Copy 2 runs. Copy 1 is written again by itself, ten minutes after the start." ;;
-		*) SAYS="Complete: copy 2 is the running one." ;;
+		*) if [ "$(copy_state 1)" = good ]; then SAYS="Complete: copy 2 is the running one."
+			else SAYS="Copy 2 runs, but copy 1 is not complete. It is written again by itself, ten minutes after the start."; fi ;;
 		esac
 	else SAYS="Complete. Now switch the NAS off, take the disks out, and see that it starts without them."; fi
 	if [ -n "$STEP" ]; then echo "next: $SAYS ($STEP)"; else echo "$SAYS"; fi
@@ -252,6 +253,7 @@ step_copy2() {
 step_repair() {
 	# Before the first write: after a power cut right behind the last one, copy 2 starts, and has to know that copy 1 is its business
 	keep repaired "" # or it does not write copy 1 if that was done for this version before
+	keep installed yes # not there any more if the settings were lost
 	did repair
 	copy_write 2 "$T/img" && [ "$(copy_state 2)" = good ]
 }
