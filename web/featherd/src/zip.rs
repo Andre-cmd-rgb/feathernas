@@ -72,6 +72,10 @@ impl<'a, W: Write> Zip<'a, W> {
         self.add(&path(parts, false), time, size, Some(content))
     }
 
+    pub fn to(&self) -> &W {
+        self.to
+    }
+
     /// The list has no room for one more with the longest name
     pub fn is_full(&self) -> bool {
         self.list.len() + 70_000 > MAX_LIST
