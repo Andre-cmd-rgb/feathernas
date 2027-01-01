@@ -17,11 +17,6 @@ BOOT=$($BB cat /proc/sys/kernel/random/boot_id 2> /dev/null)
 QTS_ARGS="console=ttyS0,115200 root=/dev/ram initrd=0xa00000,0x900000 ramdisk=34816"
 
 # --- what U-Boot reads ---
-env_text() { # FILE: one variable in each line, or nothing if the checksum is wrong
-	set -- "$1" $($BB dd if="$1" bs=4 count=1 2> /dev/null | $BB hexdump -v -e '1/1 "%02x "')
-	[ "$5$4$3$2" = "$($BB dd if="$1" bs=4 skip=1 count=$((ENV_BYTES / 4 - 1)) 2> /dev/null | crc32)" ] || return 1
-	$BB dd if="$1" bs=4 skip=1 count=$((ENV_BYTES / 4 - 1)) 2> /dev/null | $BB tr '\000' '\n' | $BB sed '/^$/,$d'
-}
 env_make() { # OLD NEW: as pc/mkflash.py does it. Nothing but bootcmd, autostart and our own names may ever change: with a wrong
 	# value and a right checksum U-Boot can crash before it looks at the reset button
 	local n sum
@@ -71,10 +66,9 @@ chip_ok() { # is it the chip that all of this is made for, with the places of la
 	case $id in '' | 202018*) WHY=; return 0 ;; esac
 	return 1
 }
-chip_read() { # FILE: all of it, in the order of its places
+chip_read() { # all of it, in the order of its places
 	local p
-	for p in U-Boot "$ENV" "NAS Config" copy1 copy2 settings choice head; do $BB dd if="/dev/mtd$(mtd "$p")" bs="$FLASH_BLOCK" 2> /dev/null; done > "$1"
-	[ "$(bytes "$1")" = $((SAVED_SECTORS * 512)) ]
+	for p in U-Boot "$ENV" "NAS Config" copy1 copy2 settings choice head; do $BB dd if="/dev/mtd$(mtd "$p")" bs="$FLASH_BLOCK" 2> /dev/null; done
 }
 
 # --- may we? ---
@@ -125,7 +119,8 @@ step() { # sets STEP, and SAYS for the person
 	at=${last#* } last=${last%% *}
 	STEP= SAYS=
 	if ! flash_ours; then
-		if ! $BB sh "$HERE/boot-ctl" saved get "$T/chip" > "$T/where" 2> /dev/null || [ "$($BB wc -w < "$T/where")" -lt 2 ]; then STEP=save SAYS="save the flash memory on both disks"
+		$BB sh "$HERE/boot-ctl" saved list > "$T/where" 2> /dev/null
+		if [ "$($BB grep -vc ' other$' "$T/where")" -lt 2 ]; then STEP=save SAYS="save the flash memory on both disks"
 		elif env_two; then
 			if [ "$last:$at" = "env:$BOOT" ]; then SAYS="Restart now. It has to start as before. Then let it run for some days, and call this again."
 			else STEP=copy2 SAYS="write our settings and copy 2. FROM HERE ON QNAP'S SYSTEM CANNOT START"; fi
@@ -152,6 +147,23 @@ step() { # sets STEP, and SAYS for the person
 	else SAYS="Complete. Now switch the NAS off, take the disks out, and see that it starts without them."; fi
 	if [ -n "$STEP" ]; then echo "next: $SAYS ($STEP)"; else echo "$SAYS"; fi
 	! last_exit || farewell
+	if [ "$STEP" = save ]; then strangers; fi
+	if [ "$STEP" = save ] || last_exit; then doubts; fi
+}
+strangers() {
+	local d
+	for d in $($BB sed -n 's/ other$//p' "$T/where"); do
+		echo "
+READ THIS FIRST. The saved flash memory of ANOTHER NAS lies on the disk $d. This step replaces it with the one of this NAS.
+It may be the only way back to QNAP's system for that other NAS. If you still need it, take it to your PC first. On the PC:
+ssh root@ADDRESS-OF-THIS-NAS $HERE/boot-ctl saved from $d > other-nas-$d.bin"
+	done
+}
+doubts() { # for step and back
+	$BB grep -q ' own$' "$T/where" || ! $BB grep -q ' unknown$' "$T/where" || echo "
+READ THIS FIRST. Nobody can tell whether the saved flash memory on this disk is from this NAS: $($BB sed -n 's/ unknown$//p' "$T/where" | $BB tr '\n' ' ')
+U-Boot's settings in this NAS have no address of the network port, and QNAP's settings are not the same any more. It counts as the one of
+this NAS. If the disk was in another NAS before, that is wrong, and only the backup on your PC brings QNAP's system back."
 }
 last_exit() { [ "$STEP" = copy2 ] && ! flash_ours; } # is it the step that takes QNAP's system away?
 farewell() {
@@ -184,12 +196,18 @@ install() { # [--qnap-ends]
 	step
 }
 step_save() {
+	local p
 	[ -z "$FROM_FLASH" ] || return 1
-	if [ ! -s "$T/chip" ]; then # a disk may have it already. Only that one is from before
-		chip_read "$T/chip" && chip_read "$T/twice" && [ "$(file_md5 "$T/chip")" = "$(file_md5 "$T/twice")" ] || { echo "the flash memory reads differently each time" >&2; return 1; }
-		$BB rm -f "$T/twice"
-		flash_get "$ENV" 0 1 > "$T/env"
-		! env_two || { echo "this is not the flash memory of before any more" >&2; return 1; }
+	$BB rm -f "$T/img" # 16 MB come now, and /run has 64 for everybody
+	# A disk may have it already. After "env" only that one is from before. Until then the chip is surer than one that may be from another NAS
+	p=$($BB sh "$HERE/boot-ctl" saved get "$T/chip" 2> /dev/null)
+	if [ "${p#* }" = own ]; then :
+	elif ! env_two; then
+		chip_read > "$T/chip"
+		[ "$(bytes "$T/chip")" = $((SAVED_SECTORS * 512)) ] && chip_read | $BB cmp -s - "$T/chip" || { echo "the flash memory reads differently each time" >&2; return 1; }
+	elif [ -z "$p" ]; then
+		echo "this is not the flash memory of before any more" >&2
+		return 1
 	fi
 	$BB sh "$HERE/boot-ctl" saved put "$T/chip"
 }
@@ -263,7 +281,8 @@ back() { # the saved flash memory, from its end to its start, U-Boot's settings 
 	chip_ok || die "$WHY"
 	$BB sh "$HERE/boot-ctl" armed > "$T/armed" 2> /dev/null
 	[ -s "$T/armed" ] || die "no disk can start our system. Without one, a power cut now would leave nothing that starts"
-	$BB sh "$HERE/boot-ctl" saved get "$T/chip" > /dev/null || die "the flash memory of before is on none of the disks"
+	$BB sh "$HERE/boot-ctl" saved get "$T/chip" > "$T/where" || die "the flash memory of this NAS, as it was before, is on none of the disks"
+	doubts
 	$BB dd if="/dev/mtd$(mtd U-Boot)" bs="$FLASH_BLOCK" 2> /dev/null > "$T/uboot"
 	$BB dd if="$T/chip" bs="$FLASH_BLOCK" count=2 2> /dev/null | $BB cmp -s - "$T/uboot" || die "it is from another NAS, or U-Boot has changed"
 	SETUP=1
@@ -285,7 +304,7 @@ back() { # the saved flash memory, from its end to its start, U-Boot's settings 
 		[ "$p" != head ] || saves_ended
 	done
 	if [ "$WRITE" != 1 ]; then echo "Nothing was written. This does it: flash-ctl back --write"; return 0; fi
-	chip_read "$T/twice" && $BB cmp -s "$T/twice" "$T/chip" || echo "WARNING: some places of the flash memory differ from before, outside of those that our system has used" >&2
+	chip_read | $BB cmp -s - "$T/chip" || echo "WARNING: some places of the flash memory differ from before, outside of those that our system has used" >&2
 	$BB rm -f $KEPT
 	CHANGED=1
 	mark_set none

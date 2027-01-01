@@ -50,6 +50,14 @@ disk_get() { # DISK START COUNT: sectors of the boot area to stdout
 
 file_md5() { $BB md5sum "$1" | $BB cut -d' ' -f1; }
 
+# --- the flash memory, only for reading. Not under QTS, which has other partitions and lib.sh ---
+mtd() { $BB sed -n "s/^mtd\([0-9]*\): .*\"$1\"\$/\1/p" /proc/mtd 2> /dev/null; } # name -> number
+env_text() { # FILE: one variable in each line, or nothing if the checksum is wrong
+	set -- "$1" $($BB dd if="$1" bs=4 count=1 2> /dev/null | $BB hexdump -v -e '1/1 "%02x "')
+	[ "$5$4$3$2" = "$($BB dd if="$1" bs=4 skip=1 count=$((ENV_BYTES / 4 - 1)) 2> /dev/null | crc32)" ] || return 1
+	$BB dd if="$1" bs=4 skip=1 count=$((ENV_BYTES / 4 - 1)) 2> /dev/null | $BB tr '\000' '\n' | $BB sed '/^$/,$d'
+}
+
 # --- writing: the only place that touches a disk --------------------------------------------------
 same_disk() { :; } # DISK: is it still the one that we have looked at? boot-ctl has its own, QTS cannot tell
 disk_put() { # DISK START COUNT FILE WHAT [SKIP]: without the first SKIP sectors of FILE

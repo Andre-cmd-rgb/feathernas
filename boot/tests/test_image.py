@@ -8,6 +8,7 @@
 First fixed scenarios, then a random life of a NAS: starts, updates that work and updates that do not,
 power cuts at any write, disks that are pulled and come back.
 """
+import hashlib
 import os
 import random
 import re
@@ -20,6 +21,7 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "pc")]
+import flash_model
 import mkenv
 import mkimage
 from mkenv import L
@@ -1045,6 +1047,82 @@ def unreadable_cases(b):
     b.bay(0, None), b.bay(1, None)
 
 
+class Saved:
+    """A NAS in use with the flash memory of before on disk "one". "two" is new and in the mirror already, as sda"""
+    lba, head = A + int(L["SAVED"]), A + int(L["SAVED_HEAD"])
+    MTD = (("U-Boot", 0, 0x80000), ("U-Boot Config", 0x80000, 0x40000), ("NAS Config", 0xC0000, 0x140000))
+
+    def __init__(self, b):
+        self.b, self.two, v1 = b, FileDisk(b.loops["two"]), image(1)
+        self.chip, self.other = (flash_model.unit(flash_model.stage1(), a, q) for a, q in ((flash_model.HERE, 1), (flash_model.THERE, 2)))
+        put(R + "/proc/mtd", "dev:    size   erasesize  name\n" + "".join('mtd%d: %08x 00040000 "%s"\n' % (i, size, name) for i, (name, _, size) in enumerate(self.MTD)))
+        for i, (_, at, size) in enumerate(self.MTD):
+            put(R + "/dev/mtd%d" % i, self.chip[at:at + size], "wb")
+        b.foreign = set()
+        b.bay(0, "one"), b.bay(1, None)
+        b.install("one", v1)
+        assert b.power_on()[0] == "OURS" and b.ctl("good first") == 0 and b.ctl("spare") == 0, b.out
+        self.save(FileDisk(b.loops["one"]), self.chip)
+        b.bay(1, "two")
+        b.wipe("two")
+        put(R + "/sys/block/md0/slaves/sda2", "")
+        assert b.power_on()[0] == "OURS" and b.ctl("good") == 0, b.out
+        self.state = b.save()
+
+    def first(self, chip):
+        return (L["SAVED_MAGIC"] + "\nsha256=" + hashlib.sha256(chip).hexdigest() + "\n").encode().ljust(512, b"\0")
+
+    def save(self, disk, chip):
+        disk.write(self.lba, chip), disk.write(self.head, self.first(chip))
+
+    def again(self, chip=None):
+        """as at the beginning. chip: what is saved on the new disk"""
+        shutil.rmtree(R + "/run")
+        self.b.restore(self.state)
+        self.b.judge()
+        self.save(self.two, chip or bytes(len(self.chip)))
+        if not chip:
+            self.two.write(self.head, random.Random(3).randbytes(512))
+
+    def there(self):
+        """what the new disk says that it has: "" or "ours", "other", "broken" """
+        first, chip = self.two.read(self.head, 1), self.two.read(self.lba, len(self.chip) // 512)
+        if not first.startswith(L["SAVED_MAGIC"].encode()):
+            return ""
+        return {self.first(self.chip) + self.chip: "ours", self.first(self.other) + self.other: "other"}.get(first + chip, "broken")
+
+    def close(self):
+        for f in ["/proc/mtd", "/sys/block/md0/slaves/sda2"] + ["/dev/mtd%d" % i for i in range(len(self.MTD))]:
+            os.unlink(R + f)
+        self.b.bay(0, None), self.b.bay(1, None)
+
+
+def saved_cases(b):
+    """The flash memory of before goes onto a disk with the one of another NAS. A power cut at each write"""
+    s = Saved(b)
+    b.ctl("disk sda")
+    s.state = b.save()                                                          # only what has an area of ours counts as a disk here
+    s.again(s.other)
+    check("the one of another NAS is on the other disk", b.ctl("saved list") == 0 and b.out == "sdb own\nsda other\n", b.out)
+    check("  a dry run writes nothing", b.ctl("-n saved put /tmp/img", img=s.chip) == 0 and not b.log and s.there() == "other", b.out)
+    check("  then both have ours, and only that disk was written", b.ctl("saved put /tmp/img", img=s.chip) == 0 and s.there() == "ours" and {x.split()[1] for x in b.log} == {"/dev/sda"}, b.out)
+    n, bad, seen, writes = 0, [], set(), len(b.log)
+    for k in range(1, writes + 1):
+        for mode in ("none", "half", "late", "all"):
+            s.again(s.other)
+            b.ctl("saved put /tmp/img", cut=(k, mode), img=s.chip)
+            n += b.cut
+            got = s.there()
+            seen.add(got)
+            shutil.rmtree(R + "/run")
+            b.restore(s.state)
+            b.judge()
+            if got == "broken" or b.ctl("saved put /tmp/img", img=s.chip) or s.there() != "ours":
+                bad.append((k, mode, got, b.out))
+    check("%d power cuts in that: the one of the other NAS, none or ours, but never a broken one, and the same once more gives ours" % n, n == writes * 4 and seen == {"other", "", "ours"} and not bad, (writes, seen, bad[:3]))
+    s.close()
+
+
 def silent_cases(b):
     """A disk that is there but answers no read. The start of the system lists it. It must not hold up anything."""
     v1, v2 = image(1), image(2)
@@ -1413,7 +1491,7 @@ def lives(b):
 
 
 # Without a name all of them, one after the other. They do not need each other, so boot-model.sh runs them at the same time
-SECTIONS = {"starts": (scenarios, review_cases, foreign_cases), "spare": (spare_cases, lambda b: cuts(b, copy=True)), "silent": (silent_cases,), "unreadable": (unreadable_cases,), "cuts": (cuts,), "away": (away_cuts,), "older": (older_comes_back,),
+SECTIONS = {"starts": (scenarios, review_cases, foreign_cases), "spare": (spare_cases, lambda b: cuts(b, copy=True)), "silent": (silent_cases,), "unreadable": (unreadable_cases,), "saved": (saved_cases,), "cuts": (cuts,), "away": (away_cuts,), "older": (older_comes_back,),
             "lives": (lives,)}
 
 

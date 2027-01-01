@@ -55,6 +55,9 @@ If a line begins with `NO`, nothing is written. The line says what is missing.
 "The data disks cannot be started. Check that they are plugged in." Switch it off, put each disk back into its bay, switch it on. The red light is gone. In the Settings it says now: *Stored 4 times: twice in the flash memory and on both
 disks.* That line comes about ten minutes after the start.
 
+**If a disk was in another NAS before,** the old flash memory of that NAS may still be on it. Step 1 replaces it, and says so before. It may be the only one
+that is left of it: if you still need the other NAS, take it to your PC first, with the command that stands there.
+
 **If you see something else than this page says: stop.** Give no other command, leave the disks in, and ask. The NAS goes on running.
 
 ### How long it takes

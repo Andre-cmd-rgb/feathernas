@@ -15,7 +15,7 @@
 # "boot-ctl -n ..." only prints what would be written.
 #   boot-ctl armed         one line "DISK SLOT ID" for each disk with a confirmed version that starts next, complete and read back
 # If the system was started from the flash memory (stage 2), flash-ctl does all of this except bays, disk and armed. It also uses:
-# follow FILE, image FILE (the running version, from its disk), saved put|get FILE (the flash memory as it was before)
+# follow FILE, image FILE (the running version, from its disk), saved list|get|put|from (the flash memory as it was before)
 #
 # How a start works: U-Boot takes the first armed marker (FN1+ = first choice, FN2+ = second choice), turns
 # it into "tried" (FN1- / FN2-) on both disks and only then starts the image. "good" arms it again.
@@ -606,39 +606,72 @@ image() { # FILE
 }
 
 # --- the flash memory as it was before our system went there ---
-saved_ok() { # DISK: is it complete? Leaves it in $T/saved
-	local sum
-	[ "$(disk_get "$1" "$SAVED_HEAD" 1 | $BB tr '\000' '\n' | $BB sed -n 1p)" = "$SAVED_MAGIC" ] || return 1
-	sum=$(disk_get "$1" "$SAVED_HEAD" 1 | $BB tr '\000' '\n' | $BB sed -n 's/^sha256=//p')
-	disk_get "$1" "$SAVED" "$SAVED_SECTORS" > "$T/saved"
-	[ "$($BB sha256sum < "$T/saved" | $BB cut -c1-64)" = "${sum:-none}" ]
+saved_sum() { # DISK: its checksum. Nothing if the first line does not say that it is complete
+	disk_get "$1" "$SAVED_HEAD" 1 | $BB tr '\000' '\n' | $BB sed -n "1{/^$SAVED_MAGIC\$/!q;};s/^sha256=//p"
 }
-saved() { # get FILE: from the first disk that has it, prints which ones have. put FILE: onto every disk that has none, never over another one
-	local d have='' bad=''
+sha() { $BB sha256sum | $BB cut -c1-64; }
+saved_ok() { # DISK: is it complete? Nothing of it stays in the memory: that is 16 MB, and /run has 64 for everybody
+	local sum
+	sum=$(saved_sum "$1")
+	[ -n "$sum" ] && [ "$(disk_get "$1" "$SAVED" "$SAVED_SECTORS" | sha)" = "$sum" ]
+}
+# A disk may bring the one of another NAS: from its life there, or because that NAS has died and its disks are in this one now. Only the
+# address of the network port in U-Boot's settings tells them apart. If one of the two has none, QNAP's settings decide. Our system never
+# writes there, but QNAP's may have done it since. So if they differ and this NAS has no address, nobody knows
+address() { env_text "$T/env" | $BB sed -n 's/^ethaddr=//p' | $BB grep -v '^00:50:43:'; } # U-Boot makes up one like that if it has none
+saved_whose() { # DISK that is "saved_ok": own, other or unknown
+	local here there
+	$BB dd if="/dev/mtd$(mtd "U-Boot Config")" bs="$ENV_BYTES" count=1 2> /dev/null > "$T/env"
+	here=$(address)
+	disk_get "$1" $((SAVED + 1024)) $((ENV_BYTES / 512)) > "$T/env"
+	there=$(address)
+	if [ -n "$here" ] && [ -n "$there" ]; then
+		if [ "$here" = "$there" ]; then echo own; else echo other; fi
+	elif [ "$($BB dd if="/dev/mtd$(mtd "NAS Config")" bs=65536 2> /dev/null | md5)" = "$(disk_get "$1" $((SAVED + 1536)) 2560 | md5)" ]; then echo own
+	elif [ -n "$here" ]; then echo other
+	else echo unknown; fi
+}
+saved_write() { # DISK FILE
+	local sum
+	sum=$(sha < "$2")
+	$BB dd if=/dev/zero of="$T/none" bs=512 count=1 2> /dev/null
+	disk_put "$1" "$SAVED_HEAD" 1 "$T/none" "nothing saved here"
+	[ "$WRITE" != 1 ] || fresh "$1"
+	disk_put "$1" "$SAVED" "$SAVED_SECTORS" "$2" "the flash memory as it is now"
+	[ "$WRITE" != 1 ] || {
+		fresh "$1"
+		[ "$(disk_get "$1" "$SAVED" "$SAVED_SECTORS" | sha)" = "$sum" ] || die "$1: the flash memory reads back differently"
+	}
+	{ echo "$SAVED_MAGIC"; echo "sha256=$sum"; } | $BB dd of="$T/none" conv=notrunc 2> /dev/null
+	disk_put "$1" "$SAVED_HEAD" 1 "$T/none" "it is complete"
+	[ "$WRITE" != 1 ] || { fresh "$1"; [ "$(saved_sum "$1")" = "$sum" ] || die "$1: the flash memory reads back differently"; }
+}
+# list: a line "DISK own|other|unknown" for each disk that has one. get FILE: the one of this NAS, or else the unknown one, and prints its line.
+# from DISK: the one on this disk goes to the output. put FILE: onto every disk that has none, or the one of another NAS
+saved() {
+	local d w bad=
+	if [ "$1" = from ]; then
+		case " $DISKS " in *" $2 "*) saved_ok "$2" ;; *) false ;; esac || die "there is no complete copy of a flash memory on $2"
+		disk_get "$2" "$SAVED" "$SAVED_SECTORS"
+		return
+	fi
+	for d in $DISKS; do ! saved_ok "$d" || echo "$d $(saved_whose "$d")"; done > "$T/list"
 	case $1 in
+	list) $BB cat "$T/list" ;;
 	get)
-		for d in $DISKS; do
-			saved_ok "$d" || continue
-			[ -n "$have" ] || $BB cp "$T/saved" "$2"
-			have="$have $d"
+		for w in own unknown; do
+			d=$($BB sed -n "/ $w\$/{s/ .*//p;q;}" "$T/list")
+			[ -n "$d" ] || continue
+			disk_get "$d" "$SAVED" "$SAVED_SECTORS" > "$2"
+			[ "$(sha < "$2")" = "$(saved_sum "$d")" ] || die "the flash memory of before could not be copied from $d"
+			echo "$d $w"
+			return
 		done
-		[ -n "$have" ] || return 1
-		echo "${have# }" ;;
+		return 1 ;;
 	put)
 		[ "$(bytes "$2")" = $((SAVED_SECTORS * 512)) ] || die "$2 is not the whole flash memory"
 		for d in $DISKS; do
-			saved_ok "$d" && continue
-			(
-				$BB dd if=/dev/zero of="$T/none" bs=512 count=1 2> /dev/null
-				disk_put "$d" "$SAVED_HEAD" 1 "$T/none" "nothing saved here"
-				[ "$WRITE" != 1 ] || fresh "$d"
-				disk_put "$d" "$SAVED" "$SAVED_SECTORS" "$2" "the flash memory as it is now"
-				[ "$WRITE" != 1 ] || fresh "$d"
-				{ $BB dd if=/dev/zero bs=512 count=1 2> /dev/null; } > "$T/name"
-				{ echo "$SAVED_MAGIC"; echo "sha256=$($BB sha256sum < "$2" | $BB cut -c1-64)"; } | $BB dd of="$T/name" conv=notrunc 2> /dev/null
-				disk_put "$d" "$SAVED_HEAD" 1 "$T/name" "it is complete"
-				[ "$WRITE" != 1 ] || { fresh "$d"; saved_ok "$d" || die "$d: the flash memory reads back differently"; }
-			) || bad="$bad $d"
+			has_line "$d own" < "$T/list" || has_line "$d unknown" < "$T/list" || (saved_write "$d" "$2") || bad="$bad $d"
 		done
 		[ -z "$bad" ] || die "it could not be saved on:$bad" ;;
 	*) return 2 ;;
@@ -747,7 +780,7 @@ fi
 case "$1 $#" in
 "good 1" | "state 1" | "rescue 1" | "spare 1" | "armed 1") "$1" ;;
 "good 2" | "try 2" | "disk 2" | "follow 2" | "image 2" | "write 3") "$@" ;;
-"saved 3") saved "$2" "$3" || exit 1 ;;
+"saved 2" | "saved 3") saved "$2" "${3:-}" || exit 1 ;;
 *) $BB sed -n '3,15s/^#   //p' "$0" >&2; exit 2 ;;
 esac
 # What was written after the last marker. "spare" ends with one
