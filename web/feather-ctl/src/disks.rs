@@ -11,7 +11,7 @@ use feather_common::json::Json;
 use feather_common::settings::Settings;
 use feather_common::shares::DATA;
 use feather_common::util::{hex, random, same};
-use feather_common::{disk, md, obj, Msg, Res};
+use feather_common::{disk, log, md, obj, Msg, Res};
 use std::time::Duration;
 
 const PLAN: &str = "/run/feather/plan.json";
@@ -182,6 +182,12 @@ pub fn create(env: &Env, token: &str, files: bool) -> Res<String> {
         if !env.is_mounted(DATA[0]) || half && !env.is_mounted(DATA[1]) {
             return Err("The disks were set up but do not open. Restart the NAS and look again.".into());
         }
+        // The page may change folders meanwhile. A command at a console has the lock already
+        let lock = if job::in_service() { env.lock().map(Some) } else { Ok(None) };
+        if let Err(e) = lock.and_then(|_lock| crate::ops::folders_again(env, matches!(mode, Mode::Safe | Mode::Big | Mode::Single))) {
+            log!("feather-ctl: the folders were not made: {e}");
+        }
+        after(env);
         Ok((String::new(), Json::Null))
     })
 }

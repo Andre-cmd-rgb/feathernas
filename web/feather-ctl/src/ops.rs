@@ -325,16 +325,49 @@ pub fn share_add(env: &Env, name: &str, disk: usize, access: &Access) -> Res<Str
     let mut note = String::new();
     let warn = edit(env, |c, _| {
         shares::add(c, name, &path, access)?;
-        note = folder(&env.path(&path), uid, gid)?;
-        // A new folder starts with a recycle bin, so that nobody has to think of it beforehand
-        if note.is_empty() && has_bin(env) {
-            if let Err(e) = folder(&env.path(&path).join(BIN), uid, gid) {
-                feather_common::log!("feather-ctl: no recycle bin for {name}: {e}");
-            }
-        }
+        note = with_bin(env, &path, uid, gid)?;
         Ok(())
     })?;
     Ok(if warn.is_empty() { note } else { warn })
+}
+
+/// A new folder starts with a recycle bin, so that nobody has to think of it beforehand
+fn with_bin(env: &Env, path: &str, uid: u32, gid: u32) -> Res<String> {
+    let note = folder(&env.path(path), uid, gid)?;
+    if note.is_empty() && has_bin(env) {
+        if let Err(e) = folder(&env.path(path).join(BIN), uid, gid) {
+            feather_common::log!("feather-ctl: no recycle bin in {path}: {e}");
+        }
+    }
+    Ok(note)
+}
+
+/// New disks are empty, but the settings still have the shared folders and who may use them. So they are made anew, and nobody has to add them again.
+/// `one`: there is a single data area now. What was on the second disk before gets its place there
+pub fn folders_again(env: &Env, one: bool) -> Res<()> {
+    let (uid, gid) = owner(env)?;
+    edit(env, |c, users| {
+        for s in shares::list(c, users).iter().filter(|s| shares::inside_data(&s.path)) {
+            let mut path = s.path.trim_end_matches('/').to_string();
+            if let Some(rest) = path.strip_prefix(DATA[1]).filter(|r| one && r.starts_with('/')) {
+                let first = format!("{}{rest}", DATA[0]);
+                // Two people would find the files of each other
+                if shares::list(c, users).iter().any(|o| o.path.trim_end_matches('/').eq_ignore_ascii_case(&first)) {
+                    continue;
+                }
+                c.set(&s.name, "path", &first)?;
+                path = first;
+            }
+            let ready = DATA.iter().any(|d| path.strip_prefix(d).is_some_and(|r| r.starts_with('/')) && env.is_mounted(d));
+            if ready && !env.has(&path) {
+                if let Err(e) = with_bin(env, &path, uid, gid) {
+                    feather_common::log!("feather-ctl: {path} was not made: {e}");
+                }
+            }
+        }
+        Ok(())
+    })
+    .map(|_| ())
 }
 
 /// Makes the folder of a new share. A folder that is already there is used as it is.

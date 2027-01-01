@@ -155,6 +155,7 @@ work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `r
 | `/usr/lib/feather/disks list` | JSON: `{"data":"none","mode":"","looking":false,"modes":["mirror","separate","stripe","single"],"disks":[{"name":"sda","model":"WDC ...","serial":"...","bytes":1000204886016,"state":"blank","detail":"","files":false,"failed":0,"keep":false}]}` |
 | `disks setup mirror sda sdb` | **ERASES** both, makes the mirror and `/srv/data`. Exit 0 = ready to use (the copy between the disks goes on in the background). Takes up to a minute |
 | `disks setup single sda` | the same with one disk. `replace` later adds the second and makes it a mirror |
+| `feather-ctl disks create`, which the page calls for `setup` and `replace` | afterwards the shared folders that are in the settings and not on the disks are made anew, empty. If there is only one data area now, those of the second one come into the first |
 | `disks setup stripe sda sdb` | RAID 0: one large area, everything is lost when one disk fails |
 | `disks setup separate sda sdb` | two areas: `/srv/data` and `/srv/data2` |
 | `... --erase-files` | `setup` and `replace` refuse a disk with a data area of ours that is not in use (`"files":true` in the list), unless this is their last word. The page asks for ERASE MY FILES then. The old half of the mirror that is running does not count, `replace` has its own rules for it |

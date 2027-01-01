@@ -829,6 +829,8 @@ start() {
 	elif [ -n "$uuid2" ]; then lost=1 # what to do depends on the other one
 	else
 		text='The data disks cannot be started. Check that they are plugged in.'
+		[ "$mode" != stripe ] || text='The data disks cannot be started. They were set up as Big, so the files can only be opened with both of them, and one is missing or does not work. Shut the NAS down, push both in firmly and start it again. If that does not help, the files are lost. With a new disk in the place of the dead one, the page Disks offers to begin again.'
+		[ "$mode" != single ] || text='The disk with the files cannot be started: it is missing or does not work. Shut the NAS down, push it in firmly and start the NAS again. If that does not help, put a new one in its place. The page Disks then offers to begin again with it.'
 		if [ "$mode" = mirror ]; then
 			for p in $(halves "$uuid"); do
 				[ -z "$(unfinished "$p")" ] || text="$($lib/disk-name "${p%%[0-9]*}") was being brought up to date and has only a part of your files, so it cannot be started alone. Put the other disk in again and restart the NAS. Do not erase either of them. If you do not have the other one any more, a program for data recovery may still find files on this one."

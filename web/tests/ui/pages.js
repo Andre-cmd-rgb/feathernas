@@ -79,6 +79,20 @@ async function test() {
 		}
 		conf.shares = was; nas.says = says; nas.live.arrays = array; nas.state.scan = scan; await news({ disks: both }); await go('disks'); await wait(300);
 	});
+	// Nothing can be opened: a dead disk of "Big", or a new one in the place of the only one. From here the owner could not go on
+	await one('new disks', async () => {
+		const { disks: both, scan } = nas.state, array = nas.live.arrays, volumes = nas.live.volumes, says = nas.says; nas.live.arrays = nas.live.volumes = [];
+		nas.says = a => ({ ok: true, text: a.startsWith('disks plan') ? JSON.stringify({ token: 'T', word: 'ERASE MY FILES', disks: both }) : '' });
+		const state = (modes, disks) => ({ data: 'failed', mode: 'stripe', modes, looking: false, disks: disks.map(d => ({ ...d, state: 'feather', detail: 'x', files: true })) });
+		nas.state.scan = state([], both); await news({ disks: both }); await go('disks'); await wait(300); ok(!/What to do now/.test(main()), 'not if the NAS would not take them', main());
+		nas.state.scan = state(['mirror', 'separate', 'stripe', 'single'], both); await news(); await wait(300); ok(/Push both disks in until they click, and restart the NAS\./.test(main()) && /folders come back empty, for the same people/.test(main()) && !by('Set up as Safe').checkVisibility(), 'first what costs nothing, and the rest is behind a press', main());
+		$('details summary').click(); await wait(100); const names = all('details button').map(b => b.textContent).join(); ok(names === 'Set up as Safe,Set up as Big,Set up as Separate', 'the three ways for two disks', names);
+		sent.length = 0; by('Set up as Big').click(); await wait(300); ok(sent.join() === 'disks plan big sda sdb' && /Erase both disks/.test($('dialog').textContent) && /ERASE MY FILES/.test($('dialog').textContent), 'both are erased, and only after the longer word', [sent, $('dialog')?.textContent]);
+		const [word, , pw] = all('dialog input'); type(word, 'ERASE'); type(pw, 'secret secret'); sent.length = 0; by('Erase').click(); await wait(200); ok(!sent.length && $('dialog'), 'one word is not enough', sent);
+		type(word, 'ERASE MY FILES'); by('Erase').click(); await wait(500); ok(sent.join() === 'disks create T ERASE MY FILES | secret secret' && !$('dialog'), 'then it begins', [sent, $('dialog')?.innerText]);
+		nas.state.scan = state(['single'], [both[1]]); await news({ disks: [both[1]] }); await wait(300); $('details summary').click(); await wait(100); sent.length = 0; by('Set up this disk').click(); await wait(300); ok(all('details button').length === 1 && sent.join() === 'disks plan single sdb', 'one disk is set up alone', sent); closeAll();
+		nas.says = says; nas.live.arrays = array; nas.live.volumes = volumes; nas.state.scan = scan; await news({ disks: both }); await wait(300);
+	});
 	await one('people', async () => {
 		const conf0 = nas.state.conf, share = (name, access, more) => ({ ...conf0.shares[0], name, access, ...more }), field = (u, f) => document.getElementById('may ' + u + '/' + f);
 		const set = async (users, shares) => { conf0.users = users; conf0.shares = shares; await news(); };

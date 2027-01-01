@@ -59,6 +59,8 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **The setup says that a setup code is only for those who can log in by SSH.** A published version has no such login: there it is the button on the front.
 - **Two separate disks no longer need each other.** If the first one was missing or dead, nobody could open the folders on the second one either. Now the folders on the disk
   that works stay open, the page says which disk is missing and which folders were on it, and a new disk can take its place. Only the new one is erased.
+- **After a dead disk of "Big", or of a NAS with one disk, the page Disks offers to begin again** with the disks that are in the NAS. Before, nothing did. The shared
+  folders come back empty, for the same people. So does a folder that was on one of two separate disks.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.

@@ -1234,7 +1234,7 @@ function disks() {
       const [title, text, more] = vacant(bay);
       return h('section', { class: 'card tray vacant' }, h('div', { class: 'name' }, pic('disks'), h('div', { class: 'grow' }, h('h2', {}, title), h('small', { class: 'bay' }, bayAt(bay)))), h('p', { class: 'soft' }, text), more);
     }), others),
-    h('div', { class: 'col' }, (keep || gone || fresh || lost || missing && !alone) && steps(gone, fresh, missing, alone, keep, lost), storage(), mirror(), sticks()))];
+    h('div', { class: 'col' }, (keep || gone || fresh || lost || missing && !alone || scan.data === 'failed') && steps(gone, fresh, missing, alone, keep, lost), storage(), mirror(), sticks()))];
 }
 const bayAt = bay => bay > 2 ? '' : sideOf(bay) ? sideOf(bay) + ' bay' : 'bay ' + bay;
 // Files of ours that are not in use now. To erase them is not beside the button that keeps them

@@ -1637,6 +1637,35 @@ mod with_programs {
         assert_eq!(t.calls().len(), 2);
     }
 
+    /// The disks have died, and the owner sets up new ones. The folders are still in the settings, so they are there again, empty, for the same people
+    #[test]
+    fn folders_on_new_disks() {
+        for (mode, data, devs, second) in [("safe", "failed", "sda|sdb", "/srv/data/Music"), ("repair", "half", "sdb", "/srv/data2/Music")] {
+            let t = with_disks(&format!("new-{mode}"));
+            t.put("/data", data);
+            let both = format!("{MOUNTED}21 1 9:1 / /srv/data2 rw,noatime - ext4 /dev/md1 rw\n");
+            t.put("/proc/self/mountinfo", &both);
+            fs::create_dir_all(t.0.path("/srv/data2")).unwrap();
+            t.run("share|add|Photos|anna=write", "").unwrap();
+            t.run("share|add|Music|on=2|anna=read", "").unwrap();
+            t.run("share|add|Kept", "").unwrap();
+            t.put("/srv/data/Kept/a.jpg", "x");
+            let before = t.conf();
+            for f in ["/srv/data/Photos", "/srv/data2/Music"] {
+                fs::remove_dir_all(t.0.path(f)).unwrap();
+            }
+            if mode == "safe" {
+                t.put("/proc/self/mountinfo", MOUNTED);
+            }
+            t.run(&format!("disks|create|{}|ERASE", token(&t, &format!("disks|plan|{mode}|{devs}"))), "\n").unwrap();
+            assert_eq!(t.conf(), before.replace("/srv/data2/Music", second), "{mode}");
+            for f in ["/srv/data/Photos", second, "/srv/data/Kept/a.jpg"] {
+                assert!(t.0.has(f), "{mode}: {f}");
+            }
+            assert!(mode == "repair" || !t.0.has("/srv/data2/Music"), "written where no disk is");
+        }
+    }
+
     #[test]
     fn erase_only_what_was_shown() {
         let t = with_disks("plan");

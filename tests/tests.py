@@ -9510,6 +9510,10 @@ def separate_alone(s):
         n.smb("put back.txt first", user=me, share=f"Fresh {gone}")
         check(n.code == 0 and exists(n, f"{folder[gone]}/Fresh {gone}/first"), why())
 
+        # The folder that was on the old one is there again, empty, for the same people
+        check(n.wait(lambda: "NT_STATUS" not in n.smb("put back.txt again; get again again.txt", user=me, share=names[gone]) and n.code == 0, 60, 2), why())
+        check(sorted(n.sh(f"ls {folder[gone]}/{names[gone]}").splitlines()) == ["Recycle bin", "again"], why())
+
         # The old one comes back. It has files, so one word is not enough, and it is not touched
         content = old.digest(AREA_END)
         b = start([old if i == gone else d for i, d in enumerate(pair)])
@@ -9520,6 +9524,42 @@ def separate_alone(s):
         check(old.digest(AREA_END) == content, f"{what}: something has changed on the old disk")
         b = start(pair)
         check(alerts(n) == "" and all(mounts().values()) and exists(n, f"{folder[gone]}/Fresh {gone}/first"), f"{what}, after a restart: {why()}")
+
+
+@test("Big, and one of the disks is dead: with a new one it begins again, and the folders are there, empty, for the same people")
+def big_dead(s):
+    n = s.fresh("bigdead")
+    n.seed_flash(s.seed())
+    old, dead, new = (s.disk(f"{x}.img", serial=x) for x in ("OLD1", "OLD2", "NEW2"))
+
+    def start(disks):
+        if n.starts:
+            n.ssh("reboot")
+            check(n.ended(300), "no restart")
+        n.start(image=s.image, settings="flash", disks=disks)
+        s.up(600)
+        return owner(n)
+    b = start([old, dead])
+    set_up(n, b, "big", ["sda", "sdb"], "ERASE")
+    b.do("share", "add", "Photos", "robin=write")
+    n.sh("echo x > /srv/data/Photos/old; sync")
+    b.do("setup", "finish")
+    b = start([old, new])
+    why = lambda: f"{alerts(n)} {n.sh(LIST)}"
+    check(n.wait(lambda: "They were set up as Big" in alerts(n) and "offers to begin again" in alerts(n), 60, 2), why())
+    # What is left on the old one is worth nothing, but only the owner can say so
+    said = set_up(n, b, "big", ["sda", "sdb"], "ERASE")
+    check("type ERASE MY FILES" in said and json.loads(n.sh(LIST))["data"] == "failed", said)
+    said = set_up(n, b, "big", ["sda", "sdb"], "ERASE MY FILES")
+    check('"state": "done"' in said and json.loads(n.sh(LIST))["data"] == "ok", f"{said} {why()}")
+    with open(os.path.join(n.work, "hello"), "w") as f:
+        f.write("hello\n")
+    for turn in ("first", "after a restart"):
+        check(alerts(n) == "", f"{turn}: {why()}")
+        check(n.wait(lambda: "NT_STATUS" not in n.smb(f"put hello {turn[:5]}", user=f"robin%{PW}", share="Photos") and n.code == 0, 60, 2), f"{turn}: {why()}")
+        check(exists(n, "/srv/data/Photos/first") and not exists(n, "/srv/data/Photos/old"), f"{turn}: {n.sh('ls -la /srv/data/Photos')}")
+        if turn == "first":
+            start([old, new])
 
 
 @test("Both disks are gone for a moment, and one is back 12 seconds after the other: still one mirror, also after a restart")
