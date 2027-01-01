@@ -9550,16 +9550,21 @@ def big_dead(s):
     # What is left on the old one is worth nothing, but only the owner can say so
     said = set_up(n, b, "big", ["sda", "sdb"], "ERASE")
     check("type ERASE MY FILES" in said and json.loads(n.sh(LIST))["data"] == "failed", said)
+    # Somebody stores the settings in the middle of it, while they still name the data area from before. For that, these disks must not count as disks of
+    # another NAS afterwards: they would never get the settings again
+    n.sh("cp /etc/feather/data.conf /tmp/was; (while cmp -s /etc/feather/data.conf /tmp/was; do /usr/lib/feather/settings save; sleep 1; done) > /dev/null 2>&1 < /dev/null &")
     said = set_up(n, b, "big", ["sda", "sdb"], "ERASE MY FILES")
     check('"state": "done"' in said and json.loads(n.sh(LIST))["data"] == "ok", f"{said} {why()}")
     with open(os.path.join(n.work, "hello"), "w") as f:
         f.write("hello\n")
     for turn in ("first", "after a restart"):
-        check(alerts(n) == "", f"{turn}: {why()}")
+        # A change is stored, and for that all disks are looked at. Each time the messages are made anew, so nobody may be doing it while we read them
+        b.do("share", "add", f"New {turn}", "robin=write")
+        check(n.sh("flock /run/feather/settings.lock ls /run/feather/alerts", seconds=100) == "", f"{turn}: {why()}")
         check(n.wait(lambda: "NT_STATUS" not in n.smb(f"put hello {turn[:5]}", user=f"robin%{PW}", share="Photos") and n.code == 0, 60, 2), f"{turn}: {why()}")
         check(exists(n, "/srv/data/Photos/first") and not exists(n, "/srv/data/Photos/old"), f"{turn}: {n.sh('ls -la /srv/data/Photos')}")
         if turn == "first":
-            start([old, new])
+            b = start([old, new])
 
 
 @test("Both disks are gone for a moment, and one is back 12 seconds after the other: still one mirror, also after a restart")

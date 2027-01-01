@@ -1308,6 +1308,8 @@ setup() {
 	make_fs md0 feather-data
 	mode=$new
 	remember
+	# Somebody may have stored the settings since "partition", and they still name the area from before. Such a disk would count as one of another NAS
+	$lib/settings take "$@"
 	start
 	mountpoint -q /srv/data || fail "The new data area cannot be used."
 	for d; do forget_failed "$d"; done
