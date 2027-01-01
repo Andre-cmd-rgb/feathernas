@@ -3578,7 +3578,7 @@ def update_server(s):
             if self.path in ("/404", "/500"):
                 self.send_error(int(self.path[1:]))
                 return
-            if self.path == "/open":
+            if self.path.startswith("/open"):
                 self.wfile.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nNot Found")
                 over.wait(300)  # and the connection stays open
                 return
@@ -3684,7 +3684,8 @@ def update_server(s):
         n.ssh("/usr/lib/feather/update install")
         check(n.code == 1 and "No published version was found" in n.err, f"install, an open connection: {n.code} {n.err}")
     check(time.monotonic() - begin < 60 * emu.SLOW, f"check and two times install, an open connection: {time.monotonic() - begin:.0f} s")
-    # The parts come from the same place
+    # The parts come from the same folder
+    secure("open/feathernas.img")
     begin = time.monotonic()
     for _ in range(2):
         n.ssh("/usr/lib/feather/part get torrents")
