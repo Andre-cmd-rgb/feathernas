@@ -619,7 +619,7 @@ fn fits(env: &Env, way: Way) -> Res<()> {
 /// made by `/usr/lib/feather/torrents`, for the way `begun`. Never returns if it works.
 #[cfg(target_os = "linux")]
 pub fn enter(env: &Env, begun: &str) -> Res<String> {
-    use feather_common::kernel::World;
+    use feather_common::kernel::{Memory, World};
     let id = |file: &str| env.id(file, torrents::USER).filter(|n| *n > 0);
     let (Some(uid), Some(gid)) = (id("/etc/passwd"), id("/etc/group")) else {
         return Err(format!("The account {} is missing.", torrents::USER).into());
@@ -632,7 +632,10 @@ pub fn enter(env: &Env, begun: &str) -> Res<String> {
     fits(env, way)?;
     let settings = settings(&set(env), way);
     let own = [("/state/settings.json", &settings[..])];
-    let world = World { root: env.path(torrents::WORLD), uid, gid, files: 512, memory: 160 << 20, own: &own };
+    let world = World {
+        name: "torrents", root: env.path(torrents::WORLD), uid, gid, nice: 19, files: 512, threads: 32,
+        memory: Memory::Addresses(160 << 20), with_parent: false, own: &own,
+    };
     let args = [c"transmission-daemon", c"-f", c"-g", c"/state"];
     let e = world.become_program(c"/bin/transmission-daemon", &args, &[c"TR_SAVE_VERSION_FORMAT=5", c"HOME=/state", c"CURL_CA_BUNDLE=/etc/ssl/cert.pem"]);
     Err(format!("Transmission could not be started: {e}").into())

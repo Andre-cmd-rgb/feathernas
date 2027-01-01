@@ -683,15 +683,30 @@ fn filter(calls: &[libc::c_long], refuse: bool, network: bool) -> io::Result<()>
     ret(unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER as libc::c_ulong, &all, 0, 0) }.into()).map(drop)
 }
 
-/// Everything that a foreign program gets to see and may do. For Transmission, which speaks with strangers
+/// How much a program may take. If it wants more, it ends, and nothing else on the NAS has to
+#[derive(Clone, Copy)]
+pub enum Memory {
+    /// Bytes of addresses
+    Addresses(u32),
+    /// Bytes that it can write to. For a program in Go: that takes half a gigabyte of addresses when it starts, and never uses most of them
+    Writable(u32),
+}
+
+/// Everything that a foreign program gets to see and may do. For Transmission and Tailscale, which speak with strangers
 pub struct World<'a> {
+    /// For the log
+    pub name: &'a str,
     /// The folder that becomes `/`
     pub root: std::path::PathBuf,
     pub uid: u32,
     pub gid: u32,
+    /// From 0 to 19: how much it steps back behind everything else
+    pub nice: u8,
     pub files: u32,
-    /// Bytes of addresses. If it wants more, it ends, and nothing else on the NAS has to
-    pub memory: u32,
+    pub threads: u32,
+    pub memory: Memory,
+    /// It ends at the same moment as the program that has started this process, whatever that one dies of
+    pub with_parent: bool,
     /// Files in this world that it writes itself before it becomes the program, with the rights of the program
     pub own: &'a [(&'a str, &'a str)],
 }
@@ -716,7 +731,11 @@ impl World<'_> {
 
     fn go(&self, program: &CStr, args: &[&CStr], vars: &[&CStr]) -> io::Result<()> {
         let c = |r: libc::c_int| ret(r.into()).map(drop);
+        // SAFETY: no pointers.
+        let parent = unsafe { libc::getppid() };
         step_back(true);
+        // SAFETY: no pointers.
+        c(unsafe { libc::setpriority(libc::PRIO_PROCESS as _, 0, self.nice.into()) })?;
         let root = text(self.root.as_os_str().as_encoded_bytes())?;
         let limit = |what, n: u32| {
             let l = libc::rlimit { rlim_cur: n.into(), rlim_max: n.into() };
@@ -725,7 +744,10 @@ impl World<'_> {
         };
         limit(libc::RLIMIT_CORE, 0)?;
         limit(libc::RLIMIT_NOFILE, self.files)?;
-        limit(libc::RLIMIT_AS, self.memory)?;
+        match self.memory {
+            Memory::Addresses(n) => limit(libc::RLIMIT_AS, n)?,
+            Memory::Writable(n) => limit(libc::RLIMIT_DATA, n)?,
+        }
         let groups = [self.gid];
         // SAFETY: all texts end with a zero byte, `groups` has one entry.
         unsafe {
@@ -739,6 +761,13 @@ impl World<'_> {
             }
             libc::umask(0o022);
             c(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))?;
+            // Another user makes the kernel forget this, so not earlier
+            if self.with_parent {
+                c(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0))?;
+                if libc::getppid() != parent {
+                    return Err(io::Error::other("whoever has started it is gone"));
+                }
+            }
         }
         for (path, text) in self.own {
             match std::fs::remove_file(path) {
@@ -749,16 +778,34 @@ impl World<'_> {
             std::os::unix::fs::OpenOptionsExt::mode(f.write(true).create_new(true), 0o600);
             io::Write::write_all(&mut f.open(path)?, text.as_bytes())?;
         }
-        limit(libc::RLIMIT_NPROC, 32)?;
+        limit(libc::RLIMIT_NPROC, self.threads)?;
         // Without it, this is the only barrier that is missing. The emulator for single programs has none
         if let Err(e) = filter(&REFUSED_WORLD, true, true) {
-            crate::log!("torrents: runs without seccomp: {e}");
+            crate::log!("{}: runs without seccomp: {e}", self.name);
         }
         let list = |l: &[&CStr]| l.iter().map(|a| a.as_ptr()).chain(std::iter::once(std::ptr::null())).collect::<Vec<_>>();
         let (args, vars) = (list(args), list(vars));
         // SAFETY: both lists end with a null pointer, and their texts live longer than this call.
         c(unsafe { libc::execve(program.as_ptr(), args.as_ptr(), vars.as_ptr()) })
     }
+}
+
+/// Before this process becomes a program that gets two open files: what it has as 1 and 0 becomes 3 and 4. 0 and 1 lead nowhere then, 2 stays,
+/// and everything else is closed
+pub fn hand_over_as_3_and_4() -> io::Result<()> {
+    let c = |r: libc::c_int| ret(r.into()).map(drop);
+    // SAFETY: the text ends with a zero byte. Nobody else in this process has these descriptors.
+    unsafe {
+        let high = |fd| ret(libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10).into()).map(|n| n as libc::c_int);
+        let (one, two) = (high(1)?, high(0)?);
+        let none = high(ret(libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC).into())? as libc::c_int)?;
+        for (from, to) in [(none, 0), (none, 1), (one, 3), (two, 4)] {
+            c(libc::dup2(from, to))?;
+        }
+        // All of them would be closed by the start of the program as well, see `O_CLOEXEC`. Only an old kernel does not know this
+        libc::syscall(libc::SYS_close_range, 5 as libc::c_uint, libc::c_uint::MAX, 0 as libc::c_uint);
+    }
+    Ok(())
 }
 
 /// Files get exactly the mode that is asked for, however the process was started.
