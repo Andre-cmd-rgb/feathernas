@@ -138,6 +138,12 @@ settle() { # disk time: what was noted before that about its failures is over
 	cat $run/settled.new > $settled
 }
 whole() { # both halves are in use: a failure from before they came together says nothing any more. It is stored with the next change
+	# If md needed too long for the place of a new one, "add_new" has written no notes. It is filled now, and without them the next start would leave it out
+	set -- $(in_sync)
+	if [ $# = 2 ]; then
+		! ordered_by "$1" "$2" || pair "$2" "$1"
+		! ordered_by "$2" "$1" || pair "$1" "$2"
+	fi
 	for p in $(halves "$uuid"); do
 		set -- "$p" $(note_of "$p")
 		case ${2:-} in '' | '?' | -) continue ;; esac
@@ -208,10 +214,13 @@ pair() ( # new-half old-half. What the old one knows about others, the new one k
 # papers as well. If the power fails in between, everybody knows that a person has ordered it, and that nothing on it counts. md writes its papers on
 # both disks at the same time. If only the old one has them, the empty one looked complete, and the start "repaired" that mixture on both (fixes/0032)
 is_spare() { [ "$(examine "/dev/$1" 'Device Role')" != Active ]; } # half: has it no place in the mirror by its own papers?
-ordered() { # half-in-use other-half: is it to be filled from the front, without asking?
+ordered_by() { # half other-half: does its note still say that this one is being added to it?
 	k=$($lib/disk-name serial "${2%%[0-9]*}")
+	[ -n "$k" ] && [ "$(note_of "$1" | cut -d' ' -f1)" = "new:$k" ]
+}
+ordered() { # half-in-use other-half: is it to be filled from the front, without asking?
 	[ -z "$(gave_up "${2%%[0-9]*}")" ] || return 1 # it has failed meanwhile: not again and again
-	[ -n "$k" ] && [ "$(note_of "$1" | cut -d' ' -f1)" = "new:$k" ] && half_filled "$2" && ! refused_something && [ -z "$(unfinished "$2")" ]
+	ordered_by "$1" "$2" && half_filled "$2" && ! refused_something && [ -z "$(unfinished "$2")" ]
 }
 clear_front() { dd if=/dev/zero of="/dev/$1" bs=1M count=8 conv=fsync 2> /dev/null; } # half: md's papers, its bitmap and its list of bad blocks
 add_new() { # half-in-use new-half: its papers are cleared, and the note "new" is written
