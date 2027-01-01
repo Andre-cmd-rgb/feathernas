@@ -51,7 +51,7 @@ Read the [installation guide](docs/install.md) from top to bottom before the fir
 Published versions are on the [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases). The [guide for every day](docs/guide.md) says what you can do with the NAS.
 
 ## Read this first
-1. **It erases your disks.** The setup page wipes the disks that you choose there. You type ERASE first.
+1. **It erases your disks.** The setup page wipes every disk that is in the two bays, it does not ask which one. You type ERASE first.
 2. **Your NAS can end up dead.** Most failures of the installation recover by themselves, or after you unplug the box. But not every case is covered, and
    without a serial cable there may be nothing you can do. [All known cases](boot/docs/boot-design.md#failure-table).
 3. **The web page has no encryption.** Someone who can listen in on your network can read your password while you
