@@ -15,7 +15,7 @@ use feather_common::kernel::{self, stat_open, Access, Dir, Limits, Stat};
 use feather_common::rules::{good_name, good_path, look, Folder, FILES, MAX_PATH};
 use feather_common::shares::{BIN, DATA, FILE_OWNER};
 use feather_common::torrents;
-use feather_common::util::{hex, now_nanos, random};
+use feather_common::util::{now_nanos, random};
 use feather_common::{log, Msg, Res};
 use std::collections::HashSet;
 use std::fs::{File, Permissions};
@@ -1890,14 +1890,16 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
         Err(Fail::No(m)) if m == NO_BIN => return Err(BIN_GONE.into()),
         r => Some(r?.0),
     };
-    let mut b = [0; 6];
+    let mut b = [0; 4];
     random(&mut b)?;
-    let part = format!(".feather-{}", hex(&b)).into_bytes();
+    // For a moment, and `Used::free` never gives such a high number. If the power goes in between, people see this name and know what it is
+    let part = numbered(&old, u32::from_be_bytes(b) | 1 << 31, false);
     d.name(f, &part)?;
     let who = a.names.get(1).and_then(|n| std::str::from_utf8(n).ok()?.parse().ok()).unwrap_or(0);
     // Before anything changes its place: whatever goes wrong here must not leave the old one under the name of `part`
     let mark = marks::Mark::now(who);
     let seen = a.names.first().filter(|_| place.is_none());
+    let ours = |n: &[u8]| d.stat(n).is_ok_and(|s| stat_open(f).is_ok_and(|ours| ours.ino == s.ino));
     // Both change their places in one step. So there is a complete file under this name at any time, also in a power cut,
     // and what we have then is exactly what was there, whatever somebody has saved a moment before
     let go = || -> Do<()> {
@@ -1923,15 +1925,18 @@ fn arrive(root: &Dir, d: &Dir, path: &[u8], a: &Ask, f: &File) -> Do<Name> {
             None if seen.is_some_and(|m| m.get(..UNTIL_CHANGED) != mark_of(d, &part).get(..UNTIL_CHANGED)) => Err(CHANGED.into()),
             None => d.remove(&part, false).map_err(Fail::from),
         };
-        if r.is_err() {
+        // Unless somebody has moved ours away or put another one in its place meanwhile. Theirs keeps the name then
+        if r.is_err() && ours(&old) {
             d.swap(&part, &old)?;
         }
         r
     };
     if let Err(e) = go() {
-        // Only our own, never what somebody else has
-        if d.stat(&part).is_ok_and(|s| stat_open(f).is_ok_and(|mine| mine.ino == s.ino)) {
+        // Only our own goes away. What somebody else has gets the best name that is free
+        if ours(&part) {
             let _ = d.remove(&part, false);
+        } else if d.stat(&part).is_ok() {
+            let _ = Used::new(d, true).and_then(|mut u| u.free(&old, |n| d.rename(&part, d, n)));
         }
         return Err(e);
     }

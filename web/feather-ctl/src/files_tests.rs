@@ -1224,6 +1224,73 @@ fn replace_loses_no_version() {
     assert!(late > 0 && late < 400, "the two never met: {late}");
 }
 
+/// The power can go at any moment of a replacement. So every name that a file has on the way is one that people see and understand
+#[test]
+fn a_replacement_has_no_hidden_names() {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let n = Nas::new("names");
+    n.put("Photos/sub/beach.jpg", "old");
+    let dir = std::ffi::CString::new(n.at("Photos/sub").as_os_str().as_bytes()).unwrap();
+    // SAFETY: `dir` ends with a zero byte, and nobody else has the new file.
+    let mut news = unsafe { fs::File::from_raw_fd(libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK)) };
+    // SAFETY: as above.
+    assert!(unsafe { libc::inotify_add_watch(news.as_raw_fd(), dir.as_ptr(), libc::IN_CREATE | libc::IN_MOVED_TO) } >= 0);
+    n.upload("Photos", "sub/beach.jpg", b"new", how::REPLACE).unwrap();
+    let mut b = [0; 4096];
+    let (size, mut at, mut names) = (news.read(&mut b).unwrap(), 0, vec![]);
+    // Each: 12 bytes, how long the name is with its zeros, the name
+    while at < size {
+        let len = u32::from_ne_bytes(b[at + 12..at + 16].try_into().unwrap()) as usize;
+        names.push(String::from_utf8_lossy(&b[at + 16..at + 16 + len]).trim_end_matches('\0').to_string());
+        at += 16 + len;
+    }
+    assert!(names.len() > 1 && names.iter().all(|n| n == "beach.jpg" || (n.starts_with("beach (") && n.ends_with(").jpg"))), "{names:?}");
+    assert_eq!(n.tree("Photos"), ["Recycle bin/", "Recycle bin/sub/", "Recycle bin/sub/beach.jpg", "sub/", "sub/beach.jpg"]);
+}
+
+/// The old one cannot go to the bin after all, and somebody has used its name meanwhile. Every version stays, with a name that people see
+#[test]
+fn a_replacement_that_ends_halfway_hides_nothing() {
+    let n = Nas::new("halfway");
+    let (doc, other, place) = (n.at("Photos/sub/doc"), n.at("Photos/sub/other"), n.at("Photos/Recycle bin/sub"));
+    let start = Instant::now();
+    let mut met = [0, 0];
+    for i in 0.. {
+        for p in ["Photos/sub", "Photos/Recycle bin"] {
+            let _ = fs::remove_dir_all(n.at(p));
+            fs::create_dir_all(n.at(p)).unwrap();
+        }
+        n.put("Photos/sub/doc", "old");
+        n.put("Photos/sub/other", "saved");
+        let (before, over, end) = (fs::metadata(&doc).unwrap().ino(), i % 2 == 1, AtomicBool::new(false));
+        let r = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !end.load(Relaxed) {
+                    if fs::metadata(&doc).is_ok_and(|m| m.ino() != before) {
+                        let _ = fs::remove_dir(&place);
+                        // Another one comes to this name, or the new one goes away
+                        let _ = if over { fs::rename(&other, &doc) } else { fs::rename(&doc, &other) };
+                        return;
+                    }
+                }
+            });
+            let r = n.upload("Photos", "sub/doc", b"sent", how::REPLACE);
+            end.store(true, Relaxed);
+            r
+        });
+        let all = n.tree("Photos");
+        let text: BTreeSet<String> = all.iter().filter(|f| !f.ends_with('/')).map(|f| n.text(&format!("Photos/{f}"))).collect();
+        assert!(all.iter().all(|f| ["Recycle bin/", "sub/", "sub/doc", "sub/doc (2)", "sub/other", "Recycle bin/sub/", "Recycle bin/sub/doc"].contains(&&**f)), "round {i}: {r:?} {all:?}");
+        assert!(text.contains("old") && (!over || text.contains("saved")) && (r.is_err() || over || text.contains("sent")), "round {i}: {r:?} {all:?} {text:?}");
+        met[over as usize] += r.is_err() as u32;
+        if met.iter().all(|m| *m >= 10) || start.elapsed() > Duration::from_secs(60) {
+            println!("{i} rounds, met {met:?}");
+            break;
+        }
+    }
+    assert!(met.iter().all(|m| *m > 0), "the two never met: {met:?}");
+}
+
 /// Without a bin the old one is gone for good. So it must be the one that the person was asked about
 #[test]
 fn replaces_only_what_was_there() {
