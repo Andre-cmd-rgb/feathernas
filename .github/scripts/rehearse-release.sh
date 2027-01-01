@@ -1,6 +1,6 @@
 #!/bin/bash
 # rehearse-release.sh     release-draft.sh, scripts/release-build.sh and scripts/release-sign.sh from their first line to the last, with a made-up
-# repository, GitHub, WSL and key, and with steps of the build that only write a few bytes. For a release with two parts, for one like v1.1.0
+# repository, GitHub, WSL and key, and with steps of the build that only write a few bytes. Then what the installation guide says to get it. For a release with two parts, for one like v1.1.0
 # with only Downloads and the parts.sh of that time, and for one without any. Then with everything that can be wrong in a draft: nothing may be
 # published, and for the right reason. Seconds, as root, leaves nothing behind. Whether a NAS takes the signed files: rehearse-signing.sh
 # SPDX-License-Identifier: GPL-2.0-or-later
@@ -65,6 +65,15 @@ esac
 X
 printf '#!/bin/bash\n[ "$1 $3 $5" = "-d -u -e" ] && shift 5 && exec "$@"\n' > "$tmp/bin/wsl.exe"
 printf '#!/bin/bash\necho "${!#}"\n' | tee "$tmp/bin/cygpath" > "$tmp/bin/wslpath"
+cat > "$tmp/bin/wget" <<'X'
+#!/bin/bash
+# -O FILE ADDRESS: the newest release, or the one with this name. Nobody sees a draft
+at=${3#https://github.com/Andre-cmd-rgb/feathernas/releases/} f=${3##*/}
+case $at in "latest/download/$f" | "download/$(cat "$GH/name")/$f") [ "$(cat "$GH/draft")" = false ] && [ -e "$GH/files/$f" ] && exec cp "$GH/files/$f" "$2" ;; esac
+: > "$2"
+echo "ERROR 404: Not Found." >&2
+exit 8
+X
 chmod +x "$tmp/bin"/*
 export PATH=$tmp/bin:$PATH
 
@@ -108,6 +117,7 @@ draft() { # RELEASE
 	version=$(bash "$pc/scripts/release-version.sh" "$1" | sed -n 's/^version=//p')
 	rm -rf "$tmp/tagged"
 	mkdir -p "$GH/files" "$from"
+	echo "$1" > "$GH/name"
 	git clone -q --branch "$1" "$tmp/origin" "$tmp/tagged" 2> /dev/null
 	bash "$pc/scripts/release-build.sh" "$1" "$from" > /dev/null
 	cp -R "$from" "$tmp/own-$1" # what the owner builds is the same
@@ -123,8 +133,16 @@ sign() { # RELEASE [KEY [ANSWER]]: with an image that is there already
 files() { (cd "$GH/files" && ls | tr '\n' ' '); }
 wrong() { failed "Release, rehearsed" "$*. It said: $(tail -n 3 "$tmp/said" | tr '\n' ' ')"; }
 
+# Step 3 of docs/install.md, letter by letter, on a PC that still has what the tries before have left there
+git config --global url."$tmp/origin".insteadOf https://github.com/Andre-cmd-rgb/feathernas.git
+sed -n '/^R= IMAGE=$/,/^```$/p' "$repo/docs/install.md" | sed '$d' > "$tmp/guide"
+[ "$(wc -l < "$tmp/guide")" -gt 10 ] || failed "Release, rehearsed" "step 3 of docs/install.md is not where it was"
+mkdir "$tmp/reader"
+guide() { HOME=$tmp/reader bash <(sed "1s/^R= /R=${1:-} /" "$tmp/guide") > "$tmp/said" 2>&1; tail -n 1 "$tmp/said"; }
+
 for r in v0.9.0 v1.1.0 v1.2.0; do
 	draft "$r"
+	[ "$(guide)" = "The image: none, something above has failed" ] || wrong "the guide has found $r before it was published"
 	before=$(files)
 	# The whole way, with a build in "WSL"
 	bash "$pc/scripts/release-sign.sh" "$r" "$tmp/key" <<< "$r" > "$tmp/said" 2>&1 || wrong "$r was not published"
@@ -141,6 +159,13 @@ for r in v0.9.0 v1.1.0 v1.2.0; do
 	done
 	[ "$(files | xargs -n 1 | sort)" = "$(xargs -n 1 <<< "$want" | sort)" ] || wrong "$r has the files $(files)"
 	(cd "$GH/files" && sha256sum -c --quiet SHA256SUMS && [ "$(wc -l < SHA256SUMS)" = $(($(wc -w <<< "$want") - 2)) ]) || wrong "$r: SHA256SUMS is wrong"
+	for name in '' "$r"; do
+		[ "$(guide "$name")" = "The image: $tmp/reader/feathernas-release/feathernas-$r.uimg" ] && cmp -s "$tmp/reader/feathernas-release/feathernas-$r.uimg" "$GH/files/feathernas-$r.uimg" &&
+			[ "$(git -C "$tmp/reader/feathernas" describe --tags --exact-match)" = "$r" ] || wrong "the guide does not get $r with R=$name"
+	done
+	[ "$(guide v0.0.1)" = "The image: none, something above has failed" ] || wrong "the guide has found a release that is not there"
+	echo x >> "$GH/files/SHA256SUMS"
+	[ "$(guide)" = "The image: none, something above has failed" ] || wrong "the guide takes $r with a damaged list"
 	passed "Release, rehearsed" "$r with ${has[$r]:-no part}: built, compared, signed and published, $(wc -w <<< "$want") files"
 done
 

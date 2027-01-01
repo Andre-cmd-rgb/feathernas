@@ -8,7 +8,7 @@ featherNAS replaces QNAP's system, called QTS, on this NAS. The way there, from 
 4. Put it into the flash memory, which removes QTS (step 14).
 
 Steps 1 to 13 take about an hour and a half at the NAS, most of it waiting for restarts. They have been done on one NAS so far, with a
-system that was built for it. **Nobody has done them with a published one yet**, also not with v1.1.0. Step 14 has not been done on any
+system that was built for it. **Nobody has done them with a published one yet.** Step 14 has not been done on any
 real NAS. Read all of it before the first command, and [the warnings](../README.md#read-this-first) as well.
 
 **featherNAS is on this NAS already?** Do not begin at step 1, that can cost you the only backup of the original flash memory. Go to
@@ -97,7 +97,7 @@ the Explorer, `\\wsl.localhost\Debian\home` in the address bar shows the files o
 ### Good to know, if you rarely use a command line
 - A password does not show while you type it, not even as dots. Then press Enter.
 - The first time, `ssh` asks `Are you sure you want to continue connecting`. Type `yes`.
-- **A new window forgets `$NAS`, `$R` and `$IMAGE`.** Type the lines `export NAS=...`, `R=...` and `IMAGE=...` again, else the
+- **A new window forgets `$NAS` and `$IMAGE`.** Type the lines `export NAS=...` and `IMAGE=...` again, with the file that step 3 has named, else the
   commands go nowhere. `echo $NAS` shows whether it is still there.
 - **Every block of commands goes to its folder by itself** (`cd ...`). If you give single commands of it, give its `cd` first.
 - The beginning of the line shows where you are. After `ssh admin@$NAS` it is the NAS, and `exit` brings you back to your PC.
@@ -175,17 +175,19 @@ your NAS and its network address. Never send them to anybody, also not with a bu
 There are two ways. Both end with the file that `$IMAGE` names, and both get later updates from the releases.
 
 ### A published release
-Take this one, unless you want to change something or to log in to the NAS by SSH. This guide names **v1.1.0**. The
-name of the newest one is on the [releases page](https://github.com/Andre-cmd-rgb/feathernas/releases): put it into the first
-line. If there is nothing on that page yet, only [your own build](#your-own-build) is left.
+Take this one, unless you want to change something or to log in to the NAS by SSH. These commands look for the newest one by themselves. For another one of the
+[releases](https://github.com/Andre-cmd-rgb/feathernas/releases), put its name into the first line, for example `R=v1.0.0`.
 
 ```sh
-R=v1.1.0 IMAGE=
-git clone --branch $R https://github.com/Andre-cmd-rgb/feathernas.git ~/feathernas &&
-mkdir -p ~/feathernas-$R && cd ~/feathernas-$R &&
-for f in feathernas-$R.uimg SHA256SUMS SHA256SUMS.sig update.pub.pem; do
-    wget -O $f https://github.com/Andre-cmd-rgb/feathernas/releases/download/$R/$f || { f=; break; }
-done && [ "$f" ] &&
+R= IMAGE=
+from=https://github.com/Andre-cmd-rgb/feathernas at=latest/download
+[ -z "$R" ] || at=download/$R
+mkdir -p ~/feathernas-release && cd ~/feathernas-release &&
+for f in SHA256SUMS SHA256SUMS.sig update.pub.pem; do wget -O $f $from/releases/$at/$f || { f=; break; }; done && [ "$f" ] &&
+R=$(sed -n 's/^.* feathernas-\(v[0-9][0-9a-z.-]*\)\.uimg$/\1/p' SHA256SUMS) && [ "$R" ] &&
+wget -O feathernas-$R.uimg $from/releases/$at/feathernas-$R.uimg &&
+{ [ -d ~/feathernas ] || git clone $from.git ~/feathernas; } &&
+git -C ~/feathernas fetch --tags origin && git -C ~/feathernas checkout $R &&
 openssl pkey -pubin -in update.pub.pem -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n' | grep -xf - ~/feathernas/rootfs/update.pub &&
 openssl pkeyutl -verify -pubin -inkey update.pub.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig &&
 sha256sum -c --ignore-missing SHA256SUMS &&
@@ -193,11 +195,18 @@ IMAGE=$PWD/feathernas-$R.uimg
 echo "The image: ${IMAGE:-none, something above has failed}"
 ```
 
-If `git` says that `~/feathernas` exists already, rename the old folder, `mv ~/feathernas ~/feathernas-old`, and give all
-commands of this block again. What it says about
-a "detached HEAD" is fine. The three checks must print one line of 64 letters and digits,
-`Signature Verified Successfully`, and `OK` behind the `.uimg` file. The last line then names the image. If a step fails, the ones after it
-do not run. If it was one of the three checks, throw the files away and tell us.
+What `git` says about a "detached HEAD" is fine. The three checks at the end must print one line of 64 letters and digits,
+`Signature Verified Successfully`, and `OK` behind the `.uimg` file. The last line then names the image, and with it the release. If a step fails, the ones after it
+do not run:
+
+| It says | Then |
+|---|---|
+| `404 Not Found` | there is no release with that name, or none at all. Look at the [releases](https://github.com/Andre-cmd-rgb/feathernas/releases). If that page is empty, only [your own build](#your-own-build) is left |
+| `not a git repository`, or that your local changes would be overwritten | there is another `~/feathernas`, or you have changed something in it: `mv ~/feathernas ~/feathernas-old` |
+| one of the three checks fails | do not use these files. Try once more, and if it fails again, tell us |
+| anything else | most often the internet |
+
+Then give all commands of this block again. What is there from the last try is not in the way.
 
 ### Your own build
 You need this for SSH, and so for step 14: a published system lets nobody in that way, because it has no key. It takes a computer with Debian 13,
@@ -205,8 +214,8 @@ You need this for SSH, and so for step 14: a published system lets nobody in tha
 
 ```sh
 IMAGE=
-git clone https://github.com/Andre-cmd-rgb/feathernas.git ~/feathernas
-cd ~/feathernas
+[ -d ~/feathernas ] || git clone https://github.com/Andre-cmd-rgb/feathernas.git ~/feathernas
+cd ~/feathernas && git checkout main && git pull
 [ -e ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519
 export FEATHER_SSH_KEY=~/.ssh/id_ed25519.pub
 export UPDATE_URL=https://github.com/Andre-cmd-rgb/feathernas/releases/latest/download/feathernas.img
@@ -218,7 +227,7 @@ cat ~/.cache/feathernas/br/target/usr/share/feather/authorized_keys
 **Look at the [list for a release](releases.md#open-before-the-next-release) first.** As long as a box about the start program is open there, do not
 go further than step 7 with a system of your own: step 8 writes the new settings, and they should go to no NAS yet.
 
-If `~/feathernas` is there already, `git -C ~/feathernas pull` gets the newest state. Then go on with `cd ~/feathernas`. The last command must print your public key. Without `UPDATE_URL` the NAS never asks for updates.
+The last command must print your public key. Without `UPDATE_URL` the NAS never asks for updates.
 **Downloads and Tailscale do not work with your own build** until a release comes that is newer than it: the NAS refuses a program for them that is older than
 itself, and only the releases have signed ones.
 

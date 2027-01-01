@@ -62,6 +62,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **After a dead disk of "Big", or of a NAS with one disk, the page Disks offers to begin again** with the disks that are in the NAS. Before, nothing did. The shared
   folders come back empty, for the same people. So does a folder that was on one of two separate disks.
 - **The guide has a way for a NAS without any disk of its own left,** while QTS is still in its flash memory: "New disks, and nothing on them". Nobody has tried it on a real NAS yet.
+- **The guide gets the newest published version by itself,** and a try that did not work is not in the way of the next one. It named a version that was not published.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.
