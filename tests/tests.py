@@ -12295,6 +12295,8 @@ def usb_many(s):
             os.makedirs(f"{d}/{i // 10000}/{i // 500}")
         with open(f"{d}/{i // 10000}/{i // 500}/{i}.txt", "w") as f:
             f.write(f"{i}\n" * (i % 9))
+        # Not today: on the first two days of a year all of them look like files from a camera whose clock was never set, which are read again each time
+        os.utime(f.name, (1_700_000_000, 1_700_000_000))
     p = stick_image(n, "many", d, mb=700, inodes=110000)
     src = os.path.join(n.work, "src.bin")
     want = rnd_file(src, 40 << 20, 3)
