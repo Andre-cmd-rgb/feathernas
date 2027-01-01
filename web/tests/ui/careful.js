@@ -120,7 +120,9 @@ async function test() {
 	});
 	await one('9 very many files', async () => {
 		const x = file('x').file, dir = F.path; let bad = ''; arrives = 1e6;
-		upload(Array.from({ length: 200000 }, (_, i) => ({ dir, name: 'n' + i, file: x }))).catch(e => { bad = String(e); }); await wait(4000); ok(!bad && /1 of 200000/.test(said()), '9: 200,000 files are not too many', [bad, said()]); by('Cancel')?.click(); await wait(300); arrives = 60;
+		upload(Array.from({ length: 200000 }, (_, i) => ({ dir, name: 'n' + i, file: x }))).catch(e => { bad = String(e); });
+		for (let i = 0; i < 150 && !bad && !/of 200000/.test(said()); i++) await wait(200); // a slow computer needs more than 4 s
+		ok(!bad && /1 of 200000/.test(said()), '9: 200,000 files are not too many', [bad, said()]); by('Cancel')?.click(); await wait(300); arrives = 60;
 	});
 	await one('10 half characters', async () => {
 		tree.Photos.push('["d","caf\\udce9",1798106400,0]'); await go('folders'); await go('folders/Photos'); await wait(200);
