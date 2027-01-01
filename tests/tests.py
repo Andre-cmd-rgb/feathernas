@@ -9457,9 +9457,10 @@ def separate_alone(s):
     mounts = lambda: {d: n.ssh(f"grep ' {d} ' /proc/self/mountinfo") for d in folder}
     b = start(pair)
     set_up(n, b, "separate", ["sda", "sdb"], "ERASE")
+    hello = lambda i: n.sh(f"echo hello {i} > {folder[i]}/{names[i]}/hello; chown feather-files:feather-files {folder[i]}/{names[i]}/hello; sync")
     for i in (0, 1):
         b.do("share", "add", names[i], *["on=2"] * i, "robin=write")
-        n.sh(f"echo hello {i} > {folder[i]}/{names[i]}/hello; chown feather-files:feather-files {folder[i]}/{names[i]}/hello; sync")
+        hello(i)
     b.do("setup", "finish")
 
     for gone in s.cases((0, 1), lambda i: f"disk {i + 1} is gone"):
@@ -9524,6 +9525,7 @@ def separate_alone(s):
         check(old.digest(AREA_END) == content, f"{what}: something has changed on the old disk")
         b = start(pair)
         check(alerts(n) == "" and all(mounts().values()) and exists(n, f"{folder[gone]}/Fresh {gone}/first"), f"{what}, after a restart: {why()}")
+        hello(gone)  # the new disk does not have it, and the next case wants to read it
 
 
 @test("Big, and one of the disks is dead: with a new one it begins again, and the folders are there, empty, for the same people")
