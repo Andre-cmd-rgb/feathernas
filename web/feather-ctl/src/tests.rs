@@ -893,6 +893,35 @@ mod with_programs {
         assert!(!t.0.has("/run/feather/alerts/start-over") && !t.0.has("/etc/feather/claimed"));
     }
 
+    /// Also while the page asks for something and its words come slowly
+    #[test]
+    fn the_button_answers_within_seconds() {
+        use std::io::Write;
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::time::{Duration, Instant};
+        let t = Tree::new("soon");
+        let path = t.0.path("/run/feather/ctl.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let button = UnixListener::bind(t.0.path("/run/feather/button.sock")).unwrap();
+        let env = t.0.clone();
+        std::thread::spawn(move || crate::serve::listen(&env, &listener, &button, None));
+        let mut words = vec![];
+        feather_common::wire::send_request(&mut words, &["look".into(), "x".repeat(200)], "").unwrap();
+        let mut page = UnixStream::connect(&path).unwrap();
+        std::thread::spawn(move || {
+            for b in words.chunks(1) {
+                if page.write_all(b).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        std::thread::sleep(Duration::from_millis(500)); // its turn has begun
+        let start = Instant::now();
+        crate::serve::ask_button(&t.0).expect("the service answers").unwrap();
+        assert!(start.elapsed() < Duration::from_secs(10), "after {:?}", start.elapsed());
+    }
+
     /// The page of the first device does not stop asking, with four requests at a time that wait at the socket. Ten rounds
     #[test]
     fn what_still_waits_is_not_carried_out() {

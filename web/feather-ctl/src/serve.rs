@@ -8,7 +8,7 @@ use feather_common::{wire, Res};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{chown, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SOCKET: &str = "/run/feather/ctl.sock";
 /// Only for root. A press must not wait behind everything that the page wants
@@ -123,9 +123,25 @@ fn peer(s: &UnixStream) -> Option<u32> {
     (r == 0).then_some(p.uid)
 }
 
-fn limits(s: &UnixStream) {
-    let limit = Some(Duration::from_secs(3));
-    let _ = (s.set_read_timeout(limit), s.set_write_timeout(limit));
+const LIMIT: Duration = Duration::from_secs(3);
+
+/// One limit for the whole request, so that the next one has its turn soon. The button as well
+struct Until<'a>(&'a UnixStream, Instant);
+
+impl std::io::Read for Until<'_> {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.0.set_read_timeout(Some(left))?;
+        self.0.read(b)
+    }
+}
+
+fn request(s: &UnixStream) -> std::io::Result<(Vec<String>, String)> {
+    let _ = s.set_write_timeout(Some(LIMIT));
+    wire::read_request(&mut Until(s, Instant::now() + LIMIT))
 }
 
 fn say(mut s: UnixStream, res: &Res<String>) {
@@ -140,9 +156,8 @@ fn say(mut s: UnixStream, res: &Res<String>) {
 }
 
 /// The request says when the button was pressed, in seconds since the start
-fn answer_button(env: &Env, listener: &UnixListener, mut s: UnixStream) {
-    limits(&s);
-    let at = match wire::read_request(&mut s) {
+fn answer_button(env: &Env, listener: &UnixListener, s: UnixStream) {
+    let at = match request(&s) {
         Ok((args, _)) => args.first().and_then(|a| a.parse().ok()),
         Err(e) => return feather_common::log!("feather-ctl: bad request: {e}"),
     };
@@ -150,7 +165,7 @@ fn answer_button(env: &Env, listener: &UnixListener, mut s: UnixStream) {
     say(s, &ops::button(env, at.map_or(now, |at: u64| at.min(now)), &|| drop_waiting(listener)));
 }
 
-fn answer(env: &Env, web: Option<u32>, mut s: UnixStream) {
+fn answer(env: &Env, web: Option<u32>, s: UnixStream) {
     let uid = peer(&s);
     // SAFETY: no preconditions.
     let me = unsafe { libc::getuid() };
@@ -158,8 +173,7 @@ fn answer(env: &Env, web: Option<u32>, mut s: UnixStream) {
         feather_common::log!("feather-ctl: refused a request from user {uid:?}");
         return;
     }
-    limits(&s);
-    let (args, stdin) = match wire::read_request(&mut s) {
+    let (args, stdin) = match request(&s) {
         Ok(r) => r,
         Err(e) => return feather_common::log!("feather-ctl: bad request: {e}"),
     };

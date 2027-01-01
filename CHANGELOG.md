@@ -14,6 +14,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **The page says why a fifth download at once does not begin.** The browser only showed a failed file with a number as its name.
 - **The page opens by the name of the NAS while it starts**, and says that it starts. Before, this only worked with its address.
 - **Signing in also works while very many devices ask for the page at once.**
+- **The button on the front answers within seconds,** whatever else is waiting for the NAS.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.
