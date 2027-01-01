@@ -80,6 +80,7 @@ before. If you want QNAP's system on it again, go on with [Restore from your bac
 ## Later
 | What happens | What the NAS does | What you do |
 |---|---|---|
+| A disk is replaced | the new one gets featherNAS and the old flash memory from the other disk | nothing |
 | An update does not work | takes the version before | nothing |
 | One copy in the flash memory gets damaged | starts from the other one, and writes the damaged one again by itself | nothing |
 | **Both copies are damaged, a disk is in the NAS** | starts from the disk, with a red light and a message | **leave the disks in and do not switch it off.** `flash-ctl install`, and if it says `(repair)`, `flash-ctl install --write`. Restart. The rest happens by itself. One good disk is enough |

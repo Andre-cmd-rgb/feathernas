@@ -404,6 +404,46 @@ def strangers(before):
     n.close()
 
 
+def replaced(before):
+    """a disk dies and a new one comes, and some years later the same with the other disk"""
+    mine, other, nameless = M.unit(OLD, HERE), M.unit(OLD, THERE, 77), M.unit(OLD, "")
+
+    def new(n, d, saved=None):
+        os.truncate(f"{n.t}/dev/{d}", 0)
+        os.truncate(f"{n.t}/dev/{d}", (C.AREA + int(L["AREA_SECTORS"])) * 512)
+        if saved:
+            save_on(n, d, saved)
+    n = later_on(before, HERE, {"sda": mine, "sdb": mine})
+    for d in ("sdb", "sda"):
+        new(n, d)
+        check("%s is new: it gets the saved flash memory of this NAS with its copy of the system" % d, (n.ctl("disk", d), saved_on(n, d) == mine, n.ctl("armed"), d + " " in n.out), (0, True, 0, True))
+    check("  both disks are new, and the way back is still there: every byte is as before", (n.tool("back", "--write"), n.flash() == mine, n.boot()), (0, True, "disk"))
+    n.close()
+    wrong = bytearray(mine)
+    wrong[9000000] ^= 1
+    for name, address, here, there, want in (("the new disk has the one of another NAS: it gets ours, and the log says so", HERE, mine, other, mine),
+                                             ("the new disk has one of this NAS already: that stays", HERE, mine, M.unit(mine, HERE, 5), M.unit(mine, HERE, 5)),
+                                             ("the old disk has only the one of another NAS: that does not go on", HERE, other, None, None),
+                                             ("the old disk has none", HERE, None, other, other),
+                                             ("nobody can tell whose it is: a new disk gets it all the same", "", M.unit(nameless, "", 5), None, M.unit(nameless, "", 5)),
+                                             ("nobody can tell about the one on the new disk: it stays", "", nameless, M.unit(nameless, "", 5), M.unit(nameless, "", 5))):
+        n = later_on(before, address, {"sda": here} if here else {})
+        new(n, "sdb", there)
+        check(name, (n.ctl("disk", "sdb"), saved_on(n, "sdb") == want, "another NAS" in n.out, n.ctl("armed"), "sdb " in n.out), (0, True, here == mine and there == other, 0, True))
+        n.close()
+    for there in (None, other):
+        n = later_on(before, HERE, {"sda": mine})
+        n.on_disk("sda", "SAVED", bytes(wrong))
+        new(n, "sdb", there)
+        check("one wrong byte in it on the old disk: it goes nowhere, and the new disk%s can start the NAS" % (" keeps what it has and" if there else ""), (n.ctl("disk", "sdb"), saved_on(n, "sdb") == there, n.ctl("armed"), "sdb " in n.out), (0, True, 0, True))
+        n.close()
+    n = later_on(before, HERE, {"sda": mine})
+    new(n, "sdb")
+    watch_memory(n)
+    check("it goes over in pieces: /run never holds all of it", (n.ctl("disk", "sdb"), saved_on(n, "sdb") == mine, n.peak() < 4), (0, True, True))
+    n.close()
+
+
 def memory(before):
     """/run has 64 MB for everything: also for an update that is on its way, and for the settings"""
     for step in ("save", "back"):
@@ -533,6 +573,7 @@ if __name__ == "__main__":
     refusals()
     before = walk()
     strangers(before)
+    replaced(before)
     memory(before)
     both_damaged(before["back"])
     crashes(before)

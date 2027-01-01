@@ -1123,6 +1123,28 @@ def saved_cases(b):
     s.close()
 
 
+def saved_along(b):
+    """A new disk also gets the flash memory of before. A power cut at each write"""
+    s = Saved(b)
+    for there, name in ((None, "a new disk gets the saved flash memory"), (s.other, "  also over the one of another NAS")):
+        s.again(there)
+        check(name, b.ctl("disk sda") == 0 and s.there() == "ours", b.out)
+    n, bad, seen, writes = 0, [], set(), len(b.log)
+    for k in range(1, writes + 1):
+        for mode in ("none", "half", "late", "all"):
+            s.again()
+            b.ctl("disk sda", cut=(k, mode))
+            n += b.cut
+            got, named = s.there(), s.two.read(A, 1).startswith(L["AREA_MAGIC"].encode())
+            seen.add((named, got))
+            # With the name and without the saved one nobody would bring it any more
+            if got == "broken" or named and not got or b.power_on()[:2] != ("OURS", 1) or b.ctl("good") or b.ctl("spare") or s.there() != "ours":
+                bad.append((k, mode, got, named, b.out))
+    check("%d power cuts while a new disk gets its copy: the saved flash memory there is complete or not there, and after the next start it is complete" % n,
+          n == writes * 4 and seen == {(False, ""), (False, "ours"), (True, "ours")} and not bad, (writes, seen, bad[:3]))
+    s.close()
+
+
 def silent_cases(b):
     """A disk that is there but answers no read. The start of the system lists it. It must not hold up anything."""
     v1, v2 = image(1), image(2)
@@ -1491,7 +1513,7 @@ def lives(b):
 
 
 # Without a name all of them, one after the other. They do not need each other, so boot-model.sh runs them at the same time
-SECTIONS = {"starts": (scenarios, review_cases, foreign_cases), "spare": (spare_cases, lambda b: cuts(b, copy=True)), "silent": (silent_cases,), "unreadable": (unreadable_cases,), "saved": (saved_cases,), "cuts": (cuts,), "away": (away_cuts,), "older": (older_comes_back,),
+SECTIONS = {"starts": (scenarios, review_cases, foreign_cases), "spare": (spare_cases, lambda b: cuts(b, copy=True)), "silent": (silent_cases,), "unreadable": (unreadable_cases,), "saved": (saved_cases, saved_along), "cuts": (cuts,), "away": (away_cuts,), "older": (older_comes_back,),
             "lives": (lives,)}
 
 

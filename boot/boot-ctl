@@ -833,13 +833,18 @@ saved_whose() { # DISK that is "saved_ok": own, other or unknown
 	elif [ -n "$here" ]; then echo other
 	else echo unknown; fi
 }
-saved_write() { # DISK FILE
-	local sum
-	sum=$(sha < "$2")
+saved_write() { # DISK FROM: a file, or another disk that is "saved_ok". In pieces: a disk has no file, and the memory no room for one
+	local i=0 n=2048 sum
+	if [ -f "$2" ]; then sum=$(sha < "$2"); else sum=$(saved_sum "$2"); fi
 	$BB dd if=/dev/zero of="$T/none" bs=512 count=1 2> /dev/null
 	disk_put "$1" "$SAVED_HEAD" 1 "$T/none" "nothing saved here"
 	[ "$WRITE" != 1 ] || fresh "$1"
-	disk_put "$1" "$SAVED" "$SAVED_SECTORS" "$2" "the flash memory as it is now"
+	while [ $i -lt "$SAVED_SECTORS" ]; do
+		if [ -f "$2" ]; then $BB dd if="$2" bs=512 skip=$i count=$n 2> /dev/null; else disk_get "$2" $((SAVED + i)) $n; fi > "$T/part"
+		disk_put "$1" $((SAVED + i)) $n "$T/part" "the flash memory of before, from $2"
+		i=$((i + n))
+	done
+	$BB rm -f "$T/part"
 	[ "$WRITE" != 1 ] || {
 		fresh "$1"
 		[ "$(disk_get "$1" "$SAVED" "$SAVED_SECTORS" | sha)" = "$sum" ] || die "$1: the flash memory reads back differently"
@@ -878,6 +883,19 @@ saved() {
 		[ -z "$bad" ] || die "it could not be saved on:$bad" ;;
 	*) return 2 ;;
 	esac
+}
+# A new disk gets it from the other one, or after two new disks there would be no way back. Without it the disk is as good as before, so this
+# is no error. Never over one that may be from this NAS
+saved_along() { # DISK
+	local there=none
+	saved_ok "$FROM" || return 0
+	! saved_ok "$1" || there=$(saved_whose "$1")
+	case "$(saved_whose "$FROM") $there" in
+	"own none" | "unknown none") ;;
+	"own other") echo "$1 had the saved flash memory of another NAS. It gets the one of this NAS" ;;
+	*) return 0 ;;
+	esac
+	(saved_write "$1" "$FROM") || echo "$1 has no copy of the flash memory of before, only $FROM has one"
 }
 
 rescue() {
@@ -940,6 +958,7 @@ disk() { # DISK
 	done
 	# Before the disk gets its name, so that nobody takes it for complete
 	[ "$w_a$w_b" != offoff ] || [ -n "$FLASH" ] || ! can_start "$FROM" || die "no version that starts can be read from $FROM: $1 cannot start the system"
+	saved_along "$1"
 	disk_get "$FROM" "$HEAD" 1 > "$T/name"
 	disk_put "$1" "$HEAD" 1 "$T/name" "name of the area"
 	place_made "$1"
