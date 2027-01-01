@@ -411,7 +411,7 @@ What is done against the two attackers we planned for:
 - Passwords are stored with scrypt, at a cost measured on the machine itself. The check is refused before any
   work is done if it is too early, so it cannot be used to keep the processor busy.
 - Limits: 8 KB per head and body, 5 seconds for each, 32 connections, 12 per device. When all are taken, the
-  oldest one without a login has to go.
+  oldest one without a login has to go, and somebody who is just signing in goes last.
 - Erasing disks after the setup needs the password again, not only a session.
 
 **A malicious page open in the same browser**

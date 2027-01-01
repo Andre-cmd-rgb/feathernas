@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Files on the page, end to end: raw HTTP to the real featherd, which asks the real file helper. Called by e2e.sh.
 e2e_files.py PORT COOKIE TOKEN FOLDER PID_OF_THE_HELPER PID_OF_FEATHERD      FOLDER is the shared folder "Our photos" on the disk"""
-import hashlib, io, json, os, re, shutil, socket, struct, sys, time, zipfile
+import contextlib, hashlib, io, json, os, re, shutil, socket, struct, sys, time, zipfile
 
 port, (cookie, token, folder, helper, web) = int(sys.argv[1]), sys.argv[2:7]
 SHARE = "Our photos"
@@ -746,6 +746,47 @@ s.sendall(head("GET", t) + head("GET", "/api/live"))
 r = Answer(s)
 ok(r.whole and len(r.body) == 60_000_000 and r.rest[60_000_000:].startswith(b"HTTP/1.1 200") or Answer(s).status == 200, "the connection can be used again after a file")
 ok(19 not in priorities() and len(priorities()) > 1, "with normal priority again", priorities())
+
+# --- Many devices ask for the page at once ---
+def login():
+    s, body = connect(source="127.0.0.77"), b"name=robin&password=wrong"
+    s.sendall(head("POST", "/api/login", len(body), who=None) + body)
+    return s
+
+
+def devices():
+    """Ten, and a browser opens up to six connections"""
+    all_ = []
+    for i in range(60):
+        all_.append(connect(source=f"127.0.1.{i % 10 + 1}"))
+        with contextlib.suppress(ConnectionError):
+            all_[-1].sendall(head("GET", "/", who=None))
+    return all_
+
+
+start = time.time()
+ok(Answer(login()).status == 403, "a wrong password")
+took = time.time() - start
+mine = login()
+time.sleep(took / 3)
+crowd = devices()
+ok(send("GET", "/api/live").status == 200, "who is signed in can use the page while many others ask for it")
+r = Answer(mine)
+ok(r.status == 403, "and signing in works meanwhile", (r.status, r.body, took))
+for s in crowd:
+    s.close()
+crowd = devices()
+mine.settimeout(10)
+try:
+    r = mine.recv(1)
+except ConnectionError:
+    r = b""
+except TimeoutError:
+    r = "still connected"
+ok(r == b"", "after a wrong password the place is free for others", r)
+for s in crowd:
+    s.close()
+time.sleep(0.5)
 start = time.time()
 ok(last(ask("del", names=["many", "film"], how="gone"))["ok"] and not any(p.startswith(b"many") for p in tree()), "18,000 files deleted for good")
 print(f"     in {time.time() - start:.1f} s, in the emulator")

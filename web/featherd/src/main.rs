@@ -29,7 +29,7 @@ use feather_common::settings::Settings;
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -37,6 +37,10 @@ const MAX_CONNECTIONS: usize = 32;
 /// Browsers open up to 6
 const MAX_PER_DEVICE: usize = 12;
 const STACK: usize = 128 * 1024;
+/// Who keeps a place when all are taken. Signing in is the moment in which the password is checked
+const STRANGER: u8 = 0;
+const SIGNING_IN: u8 = 1;
+const SIGNED_IN: u8 = 2;
 
 const HELP: &str = "featherd [--listen ADDRESS:PORT] [--demo[=setup|first|lost|copy|trouble|failed|readonly]]
 
@@ -119,8 +123,7 @@ fn main() -> ExitCode {
 struct Slot {
     stream: Arc<TcpStream>,
     ip: IpAddr,
-    /// Belongs to somebody who is signed in
-    trusted: Arc<AtomicBool>,
+    rank: Arc<AtomicU8>,
 }
 
 /// One small thread per connection. Nobody connected means that only the numbers for the graphs are written down.
@@ -142,27 +145,27 @@ fn serve(listener: TcpListener, app: Arc<App>) {
             continue;
         }
         let stream = Arc::new(stream);
-        let trusted = Arc::new(AtomicBool::new(false));
+        let rank = Arc::new(AtomicU8::new(STRANGER));
         {
             let mut s = slots.lock().unwrap();
             if s.iter().filter(|x| x.ip == ip).count() >= MAX_PER_DEVICE {
                 continue;
             }
             if s.len() >= MAX_CONNECTIONS {
-                // Full: the oldest stranger goes, so that a flood cannot keep the owner out
-                match s.iter().position(|x| !x.trusted.load(Relaxed)) {
-                    Some(i) => drop(s.remove(i).stream.shutdown(std::net::Shutdown::Both)),
+                // Full: the oldest stranger goes, so that a flood cannot keep the owner out. Nobody who is signed in ever does
+                match s.iter().enumerate().map(|(i, x)| (x.rank.load(Relaxed), i)).min().filter(|x| x.0 < SIGNED_IN) {
+                    Some((_, i)) => drop(s.remove(i).stream.shutdown(std::net::Shutdown::Both)),
                     None => continue,
                 }
             }
-            s.push(Slot { stream: stream.clone(), ip, trusted: trusted.clone() });
+            s.push(Slot { stream: stream.clone(), ip, rank: rank.clone() });
         }
         let (app, slots) = (app.clone(), slots.clone());
         let done = stream.clone();
         let r = std::thread::Builder::new().stack_size(STACK).spawn({
             let slots = slots.clone();
             move || {
-                connection(&app, &stream, ip, local, &trusted);
+                connection(&app, &stream, ip, local, &rank);
                 slots.lock().unwrap().retain(|x| !Arc::ptr_eq(&x.stream, &stream));
             }
         });
@@ -172,7 +175,7 @@ fn serve(listener: TcpListener, app: Arc<App>) {
     }
 }
 
-fn connection(app: &App, stream: &TcpStream, ip: IpAddr, local: IpAddr, trusted: &AtomicBool) {
+fn connection(app: &App, stream: &TcpStream, ip: IpAddr, local: IpAddr, rank: &AtomicU8) {
     let _ = stream.set_nodelay(true);
     let mut c = http::Conn::new(stream);
     // A limit, so that no single connection lives for ever
@@ -180,7 +183,7 @@ fn connection(app: &App, stream: &TcpStream, ip: IpAddr, local: IpAddr, trusted:
         // From here on, a flood of strangers cannot push this connection out any more, for example in the middle of a file
         let known = |r: &http::Request| {
             let yes = app.is_signed_in(r);
-            trusted.store(yes, Relaxed);
+            rank.store(if yes { SIGNED_IN } else { STRANGER }, Relaxed);
             yes
         };
         match c.next(&known) {
@@ -190,8 +193,12 @@ fn connection(app: &App, stream: &TcpStream, ip: IpAddr, local: IpAddr, trusted:
                 return;
             }
             http::Next::Request(r) => {
+                let login = r.path == "/api/login";
+                if login {
+                    rank.fetch_max(SIGNING_IN, Relaxed);
+                }
                 let (answer, signed_in) = app.answer(&r, ip, local, Some(&mut c));
-                trusted.store(signed_in, Relaxed);
+                rank.store(if signed_in || (login && answer.status == 200) { SIGNED_IN } else { STRANGER }, Relaxed);
                 let head_only = r.method == Some(http::Method::Head);
                 // What is left of an upload that was refused could be taken for the next request
                 let close = r.close || c.is_stuck();
