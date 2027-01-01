@@ -418,7 +418,6 @@ impl Demo {
         };
         let notes: Vec<Json> = i.notes.iter().map(Json::str).collect();
         let alerts = [
-            (i.trouble, "The fan is slower than it should be. Clean it."),
             (i.failed, "Disk 2 (serial number ending in 0002) stopped working on 24 December. Replace it, or try it again."),
             (i.readonly, "The disks do not accept anything new. Files that were saved in the last minutes may be missing. Copy what is important to another computer, then restart the NAS."),
         ];
@@ -444,7 +443,7 @@ impl Demo {
             "arrays": arrays,
             "chip": Json::num(54),
 
-            "fan": Json::Bool(true),
+            "fan": Json::Bool(!i.trouble),
             "sleep": obj! { "sda": Json::str("awake"), "sdb": Json::str("awake") },
             "alerts": Json::Arr(alerts.chain(notes.iter().cloned()).collect()),
             "notes": Json::Arr(notes),

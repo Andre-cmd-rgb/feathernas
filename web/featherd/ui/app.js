@@ -641,7 +641,7 @@ function worries() {
   live.volumes.forEach(([used, all]) => {
     if (used / all > .9) warn.push(['The disks are nearly full. ' + space(all - used) + ' left.', 'folders']);
   });
-  if (!live.fan) warn.push(['The fan does not answer.']);
+  if (!live.fan) bad.push(['The fan does not turn. Shut the NAS down and look at it: without it the disks get too hot.']);
   if (c.sharing === false) bad.push(['File sharing is not running. Nobody can open the folders.', 'settings']);
   if (c.bad_line) bad.push(['The file-sharing settings have a mistake in line ' + c.bad_line + '. Nobody can open the folders.']);
   if (c.update_state === 'rolled-back') warn.push(['The last update did not start properly, or the NAS was switched off before its first start. The version before is running.', 'settings']);
@@ -1057,7 +1057,7 @@ function home() {
       }, { high: above([.3, .5, .8, 1]), tag: whole, unit: '%', say: cent }),
       ring('chip', 'Temperature', () => {
         if (!live?.chip) return null;
-        const d = inside().filter(d => d.health?.temp), fan = !live.fan ? 'Fan does not answer' : live.alerts.some(a => /\bfan\b/i.test(a)) && 'Look at the fan';
+        const d = inside().filter(d => d.health?.temp), fan = !live.fan && 'Fan does not turn';
         return { text: String(live.chip), unit: '°', share: live.chip / 90, hot: live.chip > 80, lines: fan ? [d.length ? 'Disks ' + and(d.map(x => x.health.temp + '°')) : 'Processor', fan] : d.length ? d.map(x => bayName(x) + ': ' + x.health.temp + '°') : ['Processor'] };
       }, { low: 30, high: p => p > 62 ? 90 : 66, tag: v => String(v), unit: '°', say: degrees }, 80 / 90)),
     h('section', { class: 'card folders' }, h('div', { class: 'head' }, h('h2', {}, 'Folders'), h('a', { class: 'forth', href: '#folders', 'aria-label': 'All folders' }, shares().length > 4 ? 'All ' + shares().length : 'All folders', pic('next'))),
@@ -1090,8 +1090,8 @@ const follow = lines => h('dl', { class: 'props' }, lines.map(([t, get]) => {
 }));
 const props = list => h('dl', { class: 'props' }, list.filter(x => x[1]).map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v))));
 const cable = () => live?.net && (live.net.link === 0 ? 'Not connected' : !live.net.speed ? 'Connected' : live.net.speed >= 1000 ? live.net.speed / 1000 + ' Gbit/s' : live.net.speed + ' Mbit/s');
-// The NAS as it stands in the room. Its lights say the same as the real ones: red as soon as there is a message
-const redLight = () => (live?.alerts || []).some(t => !live.notes?.includes(t));
+// The NAS as it stands in the room. Its lights say the same as the real ones: red as soon as there is a message, or if the fan does not turn
+const redLight = () => live?.fan === false || (live?.alerts || []).some(t => !live.notes?.includes(t));
 // `lights`: before anybody has signed in, nothing is known about the disks. Then the NAS has only these lights, "good" or "off"
 function scene(lights) {
   const lamp = (kind, cx, cy, r) => s('circle', { class: 'is-' + kind, cx, cy, r });

@@ -49,6 +49,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **Copying a file on the NAS says so if the disk is full.** When the NAS makes such a copy by itself, it could say "done" although the end of the file was missing.
 - **"Keep my files" says how the old folders come back.** If the settings are gone, the NAS does not know any more which folders were shared. The setup said
   "Make your first folder", as if nothing were there. Now it asks for the names that they had.
+- **The page says what to do when the fan does not turn,** and the drawing of the NAS shows the red light that the real one has. It only said "The fan does not answer", in yellow.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.
