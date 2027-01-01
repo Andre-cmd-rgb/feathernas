@@ -596,7 +596,7 @@ const QNAP_PAGE = 'If you ever see a QNAP page, do not set anything up there. Un
 function whoOpens(f) {
   const can = whoCan(f.access), { gone } = conf?.scan || {};
   // On the one of two separate disks that is not there
-  if (gone && f.path?.startsWith(gone)) return 'Its disk is missing';
+  if (gone && f.path?.startsWith(gone)) return 'Its disk is missing or does not work';
   return can === me.user ? 'Only you' : can || 'Nobody yet';
 }
 function whoCan(access) {
@@ -608,8 +608,9 @@ function whoCan(access) {
 const gaveUp = d => (conf?.scan?.disks || []).find(x => x.dev === d.dev)?.failed;
 // It has files that the disk in use could not store, or maybe newer ones. Nobody shall pull it out, erase it or copy over it
 const keeper = d => (conf?.scan?.disks || []).find(x => x.dev === d.dev)?.keep;
-// The message about it has the steps. It is also there while that disk is out, or while the NAS looks whether it may be taken back
-const KEEP = / still has files that | is back\. Before anything |brought up to date| used without each other, | used later than /;
+// The message about it has the steps. It is also there while that disk is out, or while the NAS looks whether it may be taken back, and for one that is
+// there but cannot be opened
+const KEEP = / still has files that | is back\. Before anything |brought up to date| used without each other, | used later than | is there, but it is damaged /;
 const kept = () => (live?.alerts || []).find(t => KEEP.test(t) && !live.notes?.includes(t));
 function health(d) {
   const i = d.health;
@@ -1221,7 +1222,7 @@ function disks() {
   const lost = scan.data === 'half' && [1, 2].find(b => !all.some(d => d.bay === b && members.has(d.dev)));
   const wanted = (broken || alone || lost) && !broken?.work;
   const free = d => wanted && !members.has(d.dev) && (scan.disks || []).some(x => x.dev === d.dev && x.state !== 'member');
-  const keep = kept(), who = keep?.match(/^(Disk \d|The disk with the serial number ending in \w+)/)?.[0] || 'the disk', gone = !lost && all.find(d => gaveUp(d) && !keeper(d)), fresh = !/ is back\./.test(keep) && all.find(d => free(d) && !gaveUp(d) && !keeper(d)), missing = wanted && [1, 2].find(b => !all.some(d => d.bay === b));
+  const keep = kept(), who = keep?.match(/^(Disk \d|The disk with the serial number ending in \w+)/)?.[0] || 'the disk', gone = !lost && scan.data !== 'failed' && all.find(d => gaveUp(d) && !keeper(d)), fresh = !/ is back\./.test(keep) && all.find(d => free(d) && !gaveUp(d) && !keeper(d)), missing = wanted && [1, 2].find(b => !all.some(d => d.bay === b));
   const [kind, title, text] = keep ? / is back\./.test(keep) ? ['warn', who + ' is back', 'The NAS looks first whether it can read everything on the other one.'] : / without each other,/.test(keep) ? ['bad', 'Keep both disks', 'Each may have files that the other one does not have.'] : ['bad', 'Keep ' + who.toLowerCase(), 'Some files may be only on it.'] : gone ? ['bad', bayName(gone) + ' stopped working', ONE_COPY]
     : lost ? ['bad', fresh ? bayName(fresh) + ' is not in use' : 'Disk ' + lost + ' is missing or does not work', 'The folders on ' + (fresh ? 'the old one' : 'it') + ' cannot be opened. The other disk works.'] : broken && !broken.work ? ['warn', fresh ? bayName(fresh) + ' is not in use' : 'One disk is missing', ONE_COPY] : ['', 'Disks', broken ? 'The second disk is being filled. Until then there is only one copy of your files.' : layout(scan).replace(SAME, '')];
   const vacant = bay => scan.looking ? ['Looking for disks…', 'One can need up to a minute to get going.', meter('Looking').set()]

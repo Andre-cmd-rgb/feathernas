@@ -79,6 +79,25 @@ async function test() {
 		}
 		conf.shares = was; nas.says = says; nas.live.arrays = array; nas.state.scan = scan; await news({ disks: both }); await go('disks'); await wait(300);
 	});
+	// It is there and its array runs, but nothing on it can be opened ("disks" has tried to repair it). Only its message knows the steps
+	await one('damaged', async () => {
+		const { scan } = nas.state, array = nas.live.arrays, both = nas.state.disks, [first, second] = both, volumes = nas.live.volumes, says = nas.says;
+		nas.live.arrays = both.map((d, i) => ({ ...array[0], name: 'md' + i, places: 1, working: 1, disks: [d.dev], work: null }));
+		nas.state.scan = { data: 'half', mode: 'separate', modes: [], looking: false, gone: '/srv/data2/', disks: both.map(d => ({ ...d, state: 'member' })) };
+		nas.live.alerts = ['Disk 2 is there, but it is damaged or cannot be read at an important place, so nothing on it can be opened. Shut the NAS down, wait a minute and start it again. If this message comes back, do not erase this disk: a program for data recovery may still find your files. Leave the other disk in the NAS, it goes on alone.'];
+		await news(); await go('disks'); await wait(300);
+		ok($('h1').textContent === 'Keep disk 2' && /What to do now[^]*Shut the NAS down, wait a minute/.test(main()) && !by('Use this disk'), 'one of two separate disks is damaged: the page does not look as if all was well', main());
+		// A mirror, and only the disk that had failed is there: that is not "your files are fine", and no step can be wrong
+		nas.live.arrays = []; nas.live.alerts = ['Only Disk 2 is there, and it had stopped working before. Put the other disk in again, it has the newer files. If you do not have it any more, restart the NAS to use Disk 2.'];
+		nas.live.volumes = [];
+		nas.state.scan = { data: 'failed', mode: 'mirror', modes: [], looking: false, disks: [{ ...second, state: 'feather', detail: 'x', failed: 1798000000 }] };
+		await news({ disks: [second] }); await wait(300); ok(!/files are fine/.test(main()) && /not available/.test($('.top').innerText), 'nothing is open, so the files are not "fine"', main());
+		// One of the two has to be kept: what the NAS offers is for the other one
+		nas.says = a => ({ ok: true, text: a.startsWith('disks plan') ? JSON.stringify({ token: 'T', word: 'ERASE', disks: [second] }) : '' });
+		nas.live.alerts = []; nas.state.scan = { data: 'failed', mode: 'mirror', modes: ['single'], looking: false, disks: [{ ...first, state: 'feather', detail: 'x', keep: true }, { ...second, state: 'blank' }] };
+		sent.length = 0; await news({ disks: both }); await wait(300); $('details summary').click(); await wait(100); by('Set up this disk')?.click(); await wait(200); ok(sent.join() === 'disks plan single sdb', 'what the NAS offers has a button, and not for the disk to keep', [sent, main()]); closeAll(); await wait(50);
+		nas.says = says; nas.live.alerts = []; nas.live.arrays = array; nas.live.volumes = volumes; nas.state.scan = scan; await news({ disks: both }); await wait(300);
+	});
 	// Nothing can be opened: a dead disk of "Big", or a new one in the place of the only one. From here the owner could not go on
 	await one('new disks', async () => {
 		const { disks: both, scan } = nas.state, array = nas.live.arrays, volumes = nas.live.volumes, says = nas.says; nas.live.arrays = nas.live.volumes = [];
