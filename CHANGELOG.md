@@ -17,6 +17,8 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **The button on the front answers within seconds,** whatever else is waiting for the NAS.
 - **A new shared folder is still there after a power cut** right behind it. Its name could be in the list, but not the folder on the disk.
 - **The list of deleted things opens** also with a very deep folder in the recycle bin.
+- **Opening disks with damaged files takes as long as the repair needs.** After ten minutes the page said that it had failed, and the files stayed
+  closed, although the repair went on.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.

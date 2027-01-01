@@ -190,7 +190,9 @@ pub fn adopt(env: &Env, id: &str) -> Res<String> {
     }
     let id = id.to_string();
     job::start(env, "disks", "Opening your data", move |env, _| {
-        let r = env.run("disks", &["adopt", &id], Duration::from_secs(600)).ok_or(NOT_READY)?;
+        // A damaged file system is repaired first, and with large disks that can take very long. At the limit only the script ends: e2fsck would go on
+        // without the one who stops it when the disk refuses, and nobody opens the data afterwards
+        let r = env.run("disks", &["adopt", &id], Duration::from_secs(24 * 3600)).ok_or(NOT_READY)?;
         after(env);
         if !r.ok() {
             return Err(r.why("The data on these disks could not be opened. Nothing was erased."));
