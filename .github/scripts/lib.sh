@@ -21,6 +21,9 @@ download() {
 	echo "$3  $2" | sha256sum -c --quiet - || { rm -f "$2"; failed "Download" "$1 does not have the expected SHA-256"; }
 }
 
+# parts: what a NAS loads by itself when somebody switches it on, one name per line. The only list of them: each folder in parts/ with a file "kind"
+parts() { local f; for f in "$repo"/parts/*/kind; do [ ! -s "$f" ] || { f=${f%/kind}; echo "${f##*/}"; }; done; }
+
 # monocypher FILE: the version that the image uses, with the checksum from its package
 monocypher() {
 	local sum name
