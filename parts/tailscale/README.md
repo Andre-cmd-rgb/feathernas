@@ -43,7 +43,8 @@ the router, log upload, answering questions of the server about the NAS (c2n). W
 and the sandbox refuses it. So `interfaces.go` asks with the old calls of an ordinary socket, and Tailscale's code looks every 10 seconds by itself.
 
 **Nothing private in the log.** What the program writes to its error output is in the log of the kernel, and people send that log to others. So only its own fixed sentences
-go there. Everything else, also what Go prints when it crashes, goes into a pipe that nobody reads. A crash shows as the end with code 2.
+go there, and everything else goes into a pipe that nobody reads. If Go itself ends the program, it says why and then where it was. The supervisor
+shows only why, in one line such as `tailscale: panic: ...`, and replaces whatever looks like a name, an address or a key.
 
 ## What can happen
 | What | What the program does |
@@ -58,7 +59,8 @@ go there. Everything else, also what Go prints when it crashes, goes into a pipe
 | The cable is pulled, the NAS gets another address | Noticed within 10 seconds |
 | The clock jumps | Keys end by the clock of the NAS. The supervisor only starts the program when the clock is right |
 | The state cannot be stored | The program goes on with it, says so, and tries again every 5 minutes |
-| The supervisor does not answer | Each change waits 30 seconds for it and then counts as not stored. New keys are only used after that |
+| Storing takes long, for example because the disks have to wake up | Tailscale's code waits, so that a new key is stored before it is used, but all changes of one piece of work together no longer than 12 seconds. The program goes on then, and the newest state is stored behind it. Longer would be dangerous: Tailscale's code holds its locks meanwhile, and ends the program after 35 seconds (`ipnlocal/watchdog.go`) |
+| The supervisor does not answer | The same, and after 30 seconds the state counts as not stored |
 | Signing out without the server | After 15 seconds the answer is that somebody has to remove the NAS there by hand |
 | Tailscale's code hangs | For 3 minutes the program repeats the last status, because Tailscale's code may only be waiting for the store. Then it is silent, and 2 minutes later the supervisor ends it and starts it again: about 5 minutes in all |
 | The supervisor is gone, or says something that was not agreed | The program ends |

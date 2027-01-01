@@ -207,11 +207,13 @@ impl Line {
 pub struct Notes {
     buf: Vec<u8>,
     budget: Budget,
+    /// It has crashed and said why. What comes now is only where it was
+    over: bool,
 }
 
 impl Notes {
     pub fn new() -> Notes {
-        Notes { buf: vec![], budget: Budget::new(40, Duration::from_secs(60)) }
+        Notes { buf: vec![], budget: Budget::new(40, Duration::from_secs(60)), over: false }
     }
 
     /// False: nothing will come any more
@@ -225,9 +227,8 @@ impl Notes {
         self.buf.extend(&b[..n]);
         while let Some(end) = self.buf.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = self.buf.drain(..=end).collect();
-            let line = harmless(&String::from_utf8_lossy(&line[..end.min(1000)]));
-            if !line.is_empty() && self.budget.take() {
-                feather_common::log!("tailscale: {}", line.trim_start_matches("tailscale: "));
+            if let Some(text) = self.line(&line[..end.min(1000)]) {
+                feather_common::log!("tailscale: {text}");
             }
         }
         // Somebody writes without an end of the line: it is thrown away
@@ -236,12 +237,18 @@ impl Notes {
         }
         true
     }
+
+    fn line(&mut self, line: &[u8]) -> Option<String> {
+        self.over |= line.starts_with(b"goroutine ") || line.starts_with(b"runtime stack:");
+        let text = harmless(&String::from_utf8_lossy(line));
+        (!text.is_empty() && !self.over && self.budget.take()).then(|| text.trim_start_matches("tailscale: ").to_string())
+    }
 }
 
 fn harmless(line: &str) -> String {
     let secret = |w: &str| {
         w.contains(['@', '[']) && !w.contains('(') || w.contains("://") || w.contains(".ts.net") || w.contains("key:")
-            || (w.matches('.').count() >= 3 && w.contains(|c: char| c.is_ascii_digit()))
+            || w.matches(':').count() >= 3 || (w.matches('.').count() >= 3 && w.contains(|c: char| c.is_ascii_digit()))
     };
     let words: Vec<&str> = line.split_whitespace().map(|w| if secret(w) { "..." } else { w }).collect();
     words.join(" ").chars().filter(|c| (' '..='~').contains(c)).take(200).collect()
@@ -348,10 +355,14 @@ mod tests {
     fn what_gets_into_the_log() {
         assert_eq!(harmless("dial tcp 203.0.113.9:443: connect: refused"), "dial tcp ... connect: refused");
         assert_eq!(harmless("open https://login.tailscale.com/a/12 for anna@example.org on nas.tail1.ts.net nodekey:12ab"), "open ... for ... on ... ...");
+        assert_eq!(harmless("no way to fd7a:115c:a1e0::1 from 02:00:00:00:00:01"), "no way to ... from ...");
         assert_eq!(harmless("main.main() /src/main.go:12 \u{1b}[31m +0x1d"), "main.main() /src/main.go:12 ... +0x1d");
         let mut n = Notes::new();
         assert!(n.read(&mut &vec![b'x'; 4096][..]) && n.read(&mut &vec![b'x'; 4096][..]));
         assert!(n.buf.len() <= 4096 && !n.read(&mut &b""[..]));
+        // Go has ended the program
+        let said: Vec<_> = ["tailscale: The tunnel is gone", "panic: no answer from 192.168.1.5:443", "", "goroutine 76 [running]:", "main.main()", "panic: another"].iter().filter_map(|l| n.line(l.as_bytes())).collect();
+        assert_eq!(said, ["The tunnel is gone", "panic: no answer from ..."]);
     }
 
     #[test]

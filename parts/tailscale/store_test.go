@@ -60,35 +60,94 @@ func TestStore(t *testing.T) {
 }
 
 func TestStoreRefused(t *testing.T) {
-	answer := bad
-	s, said := testStore(map[string][]byte{}, func(s *store, n uint64) { answer(s, n) })
-	if s.WriteState("a", []byte("1")) == nil || !s.lost() {
-		t.Fatal("a refused state counts as stored")
-	}
-	s.again()
-	if len(*said) != 2 || !s.lost() {
-		t.Fatal(len(*said), s.lost())
-	}
-	answer = good
-	if s.WriteState("a", []byte("1")) != nil || s.lost() || len(*said) != 3 {
-		t.Fatal("the same once more has to be sent if it is not safe yet")
-	}
-	s.again()
-	if len(*said) != 3 {
-		t.Error("sent although it was safe")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		answer := bad
+		s, said := testStore(map[string][]byte{}, func(s *store, n uint64) { answer(s, n) })
+		again := func() {
+			s.again()
+			synctest.Wait()
+		}
+		if s.WriteState("a", []byte("1")) == nil || !s.lost() {
+			t.Fatal("a refused state counts as stored")
+		}
+		if again(); len(*said) != 2 || !s.lost() {
+			t.Fatal(len(*said), s.lost())
+		}
+		answer = good
+		if s.WriteState("a", []byte("1")) != nil || s.lost() || len(*said) != 3 {
+			t.Fatal("the same once more has to be sent if it is not safe yet")
+		}
+		if again(); len(*said) != 3 {
+			t.Error("sent although it was safe")
+		}
+	})
 }
 
 func TestStoreSilence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s, _ := testStore(map[string][]byte{}, silent)
+		s, said := testStore(map[string][]byte{}, silent)
 		began := time.Now()
-		if s.WriteState("a", []byte("1")) == nil || time.Since(began) != 30*time.Second || !s.lost() {
-			t.Fatal("waited", time.Since(began))
+		if err := s.WriteState("a", []byte("1")); err != nil || time.Since(began) != most || s.lost() {
+			t.Fatal(err, "waited", time.Since(began), s.lost())
+		}
+		if time.Sleep(answerTime - most + time.Second); !s.lost() {
+			t.Fatal("nobody says that it is not stored")
 		}
 		// The answer comes after all
-		if !s.stored(1, nil) || s.lost() {
+		if !s.stored(1, nil) || s.lost() || len(*said) != 1 {
 			t.Error("a late answer does not count")
+		}
+	})
+}
+
+// Tailscale's code holds its locks meanwhile, and ends the program after 35 seconds
+func TestStoreSlow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, said := testStore(map[string][]byte{}, func(s *store, n uint64) {
+			time.Sleep(20 * time.Second)
+			s.stored(n, nil)
+		})
+		write := func(k ipn.StateKey, b string, wait time.Duration) {
+			t.Helper()
+			began := time.Now()
+			if err := s.WriteState(k, []byte(b)); err != nil || time.Since(began) != wait || s.lost() {
+				t.Fatal(k, b, err, "waited", time.Since(began), s.lost())
+			}
+		}
+		write("a", "1", most)
+		for i := range 10 {
+			write("a", string(rune('b'+i)), 0)
+			write("b", "1", 0)
+			time.Sleep(pause / 10)
+		}
+		if time.Sleep(time.Minute); s.lost() || len(*said) != 2 {
+			t.Fatal("not stored, or too often:", len(*said))
+		}
+		if last := (*said)[1]; string(last.State["a"]) != "k" || string(last.State["b"]) != "1" {
+			t.Error("not the newest state:", last)
+		}
+		write("b", "2", most) // another piece of work
+		if time.Sleep(time.Minute); s.lost() || len(*said) != 3 {
+			t.Error(len(*said))
+		}
+	})
+}
+
+// The supervisor has an old state, and refuses the newest
+func TestStoreRefusedLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, said := testStore(map[string][]byte{}, func(s *store, n uint64) {
+			time.Sleep(20 * time.Second)
+			if n == 1 {
+				good(s, n)
+			} else {
+				bad(s, n)
+			}
+		})
+		s.WriteState("a", []byte("1"))
+		s.WriteState("a", []byte("2"))
+		if time.Sleep(time.Minute); !s.lost() || len(*said) != 2 {
+			t.Error("the newest state counts as stored", len(*said))
 		}
 	})
 }

@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"runtime/debug"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -79,7 +80,8 @@ func die(what string, err error) {
 }
 
 // quiet: what this program writes to descriptor 2 is in the log of the kernel, and people send that log to others. So only `stderr` leads there,
-// and for everybody else, such as Go itself when it crashes, it is a pipe that nobody reads. Neither waits if it is full
+// and for everybody else it is a pipe that nobody reads. Neither waits if it is full. When Go itself ends the program, it also writes to `stderr`:
+// the supervisor shows why, without names and addresses, and leaves out the rest
 func quiet() {
 	log.SetOutput(io.Discard)
 	real, err := unix.FcntlInt(2, unix.F_DUPFD_CLOEXEC, 10)
@@ -87,6 +89,7 @@ func quiet() {
 		os.Exit(1)
 	}
 	stderr = os.NewFile(uintptr(real), "stderr")
+	debug.SetCrashOutput(stderr, debug.CrashOptions{})
 	var p [2]int
 	if err := unix.Pipe2(p[:], unix.O_NONBLOCK|unix.O_CLOEXEC); err != nil {
 		die("There is no pipe", err)

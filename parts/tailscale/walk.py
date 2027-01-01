@@ -429,9 +429,11 @@ def network_gone(t):
 def slow_store(t):
     """a supervisor that is slow, refuses, or says nothing"""
     p = t.start(name="slow")
-    p.store = 4
+    # Several times in a row. Tailscale's code would end the program if it had to wait for all of them
+    p.store = 20
     s = p.sign_in()
-    assert not s["problem"], s
+    time.sleep(60)
+    assert not s["problem"] and not p.last["problem"] and p.p.poll() is None, (s, p.last)
     state = p.end()
     p = t.start(state, name="slow")
     p.wait("connected", f=lambda s: s["online"])
@@ -493,8 +495,14 @@ def nonsense(t):
         assert p.p.wait(10) == 1, p.p.returncode
     p = t.start()
     p.wait("login")
+    at = t.stderr.seek(0, os.SEEK_END)
     p.p.send_signal(signal.SIGQUIT)  # Go prints everything it knows then
     assert p.p.wait(10) == 2, p.p.returncode
+    # Of that the supervisor shows only what comes before the first of these lines. See Notes in web/feather-ctl/src/tailscale/talk.rs
+    t.stderr.seek(at)
+    why = re.split(r"(?m)^(?:goroutine |runtime stack:)", t.stderr.read().decode())
+    t.stderr.truncate(at)
+    assert len(why) > 1 and why[0].startswith("SIGQUIT: quit\n") and len(why[0].splitlines()) < 5, why[0]
 
 
 def memory(t):

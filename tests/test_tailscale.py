@@ -605,6 +605,15 @@ def notes_in_the_log():
     time.sleep(0.5)
     check(S.log()[at:].count("tailscale: line") < 60, "the log is full of it")
     p.let_go()
+    # It crashes. Why is in the log, where is not
+    S.reset()
+    p, at = S.on(), len(S.log())
+    for line in ("panic: too late", "", "goroutine 76 [running]:", "main.main()"):
+        p.tell(f"l {line}")
+    p.ctl.sendall(b"x\n")
+    p.let_go()
+    until(lambda: "feather-ctl: The program" in S.log()[at:], "nobody notices the end")
+    check("tailscale: panic: too late\n" in S.log()[at:] and "main" not in S.log()[at:] and "goroutine" not in S.log()[at:], S.log()[at:])
 
 
 def the_service_dies():
