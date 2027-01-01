@@ -52,6 +52,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **The page says what to do when the fan does not turn,** and the drawing of the NAS shows the red light that the real one has. It only said "The fan does not answer", in yellow.
 - **More messages say what to do next:** when file sharing does not run, when the settings cannot be stored, and when the firewall or the new version has a problem.
 - **"Install" and "Go back" say that copies which are running will stop,** as "Restart" does.
+- **No cut words in the buttons of a window on a phone,** for example "Go back and restart".
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.
