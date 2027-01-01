@@ -21,6 +21,7 @@ import tempfile
 import test_copies as C
 from test_copies import BLOCK, HOW, F, L, M, check, each
 import mkenv
+import mkimage
 import uboot_emu as E
 
 DISK_WORDS = {"FN1+": "FN1-", "FN2+": "FN2-"}
@@ -159,7 +160,26 @@ def refusals():
             c[at] ^= 1
             n.put("chip", bytes(c))
         return f
+    def named(version):
+        """a build of one's own with this name"""
+        body = IMAGE[64:]
+        img = mkimage.header(body, "feathernas-" + version, 1) + body
+
+        def f(n):
+            for d in n.disks:
+                n.on_disk(d, "SLOT_a", img)
+            n.put("etc/feather-release", f"VERSION={version}\n")
+        return f
     nothing("one disk only", lambda n: None, "both disks", disks=1)
+    # The flash memory knows a version by its name only. With one that does not come back from there, each start from it would count as a failure
+    nothing("a version with a name that does not fit", named("2026.12.26.1380-mine2"), "longer than 20 characters")
+    nothing("a version with other characters in its name", named("2026.12.26_mine"), "letters, digits, dots and lines")
+    for version in ("2026.12.26.1380-mine", "2026.12.26.1380", "2026.12.26"):
+        n = Nas()
+        n.boot(days=4)
+        named(version)(n)
+        check("the version %s can be installed" % version, (n.step(), "NO    " in n.out), ("save", False))
+        n.close()
     nothing("a disk without a marker", lambda n: n.on_disk("sdb", "FLAG_a", bytes(512)), "both disks")
     nothing("a wrong byte in the copy on one disk", lambda n: n.on_disk("sdb", "SLOT_a", IMAGE[:3000] + b"?" + IMAGE[3001:]), "both disks")
     nothing("only two days", lambda n: None, "3 days", days=2)

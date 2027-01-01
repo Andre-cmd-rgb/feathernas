@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """mkenv.py and mkimage.py with made-up data. Needs nothing but Python."""
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -157,6 +158,49 @@ class Bundle(unittest.TestCase):
             self.assertNotEqual(subprocess.run(["sh", sh, t + "/old", t + "/old", t + "/out2"], capture_output=True).returncode, 0)
             self.assertNotEqual(subprocess.run(["sh", sh, t + "/img", t + "/old", HERE + "/inside"], capture_output=True).returncode, 0)
             self.assertFalse(os.path.exists(HERE + "/inside"))
+
+
+class Version(unittest.TestCase):
+    """rootfs/build.sh refuses a name that the flash memory would not give back. Every form that this repository makes has to pass"""
+    top = os.path.join(HERE, "..", "..")
+
+    def read(self, name):
+        with open(os.path.join(self.top, name), encoding="utf-8") as f:
+            return f.read()
+
+    def accepted(self, version):
+        test = re.search(r"^\[\[ \$VERSION =~ .*", self.read("rootfs/build.sh"), re.M)
+        self.assertTrue(test, "rootfs/build.sh does not look at the name")
+        return subprocess.run(["bash", "-c", test[0]], env=dict(os.environ, VERSION=version), capture_output=True).returncode == 0
+
+    def said(self, script, **env):
+        return subprocess.run(["bash", "-c", "echo " + script], env=dict(os.environ, **env), capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_all_that_we_make(self):
+        forms = ["2026.12.26.1380", "2026.12.26.0", "2099.01.03"]                # a wish for the workflow Image, and the made-up one of the tests
+        now = r"\$\(date -u \+%Y\.%m\.%d\)\.\$\(\(10#\$\(date -u \+%H%M\)\)\)"
+        for name in ("image", "twin"):
+            found = re.search(now, self.read(f".github/workflows/{name}.yml"))
+            self.assertTrue(found, name)
+            forms.append(self.said(found[0]))
+        found = re.search(r'^echo "version=(.*)"$', self.read("scripts/release-version.sh"), re.M)
+        self.assertTrue(found)
+        forms += [self.said(found[1].replace('"', ""), when="1798329599", clock=c) for c in ("100", "2359")]
+        forms.append(self.said(re.search(r"^export VERSION=\$\{VERSION:-(.*)\}$", self.read("rootfs/build.sh"), re.M)[1]))
+        older = re.findall(r" version=([0-9][^ ]*) ", self.read(".github/scripts/older.sh"))
+        part = re.search(r"VERSION=\$\{3:-([^}]+)\}", self.read(".github/scripts/parts.sh"))
+        self.assertTrue(len(older) >= 2 and part)
+        forms += older + [part[1]]
+        for v in forms:
+            self.assertRegex(v, r"^20\d\d\.\d\d\.\d\d(\.\d+)?$")
+            self.assertTrue(self.accepted(v), v)
+            self.assertEqual(mkimage.header(b"", "feathernas-" + v, 1)[32:64].rstrip(b"\0").decode(), "feathernas-" + v)
+
+    def test_others(self):
+        for v in ("2026.12.24-mine", "2026.12.26.1380-mine"):
+            self.assertTrue(self.accepted(v), v)
+        for v in ("2026.12.26.1380-mine2", "2026.12.24_mine", "2026.12.24 mine", "2026.12.24+1", ""):
+            self.assertFalse(self.accepted(v), v)
 
 
 if __name__ == "__main__":

@@ -415,6 +415,8 @@ asked() { # TEXT, after a command: ok or not
 version_here() { # the running version, checked: $T/img, and its id in ME
 	if [ -n "$FROM_FLASH" ]; then own_copy && $BB cp "$T/copy$RUN" "$T/img"; else $BB sh "$HERE/boot-ctl" image "$T/img"; fi || return 1
 	ME=$($BB dd if="$T/img" bs=64 count=1 2> /dev/null | md5)
+	# In the flash memory a version is known by its name, see own_copy. Under another one no start from there would ever be confirmed
+	[ "$($BB dd if="$T/img" bs=32 skip=1 count=1 2> /dev/null | $BB tr -cd 'a-zA-Z0-9.-')" = "feathernas-$VERSION" ] || { ME= WHY="the name \"$VERSION\" is longer than 20 characters, or has others than letters, digits, dots and lines"; return 1; }
 }
 proven() { # three days without a restart by itself. Noted at the first step, because the steps themselves need restarts
 	case $($BB cat /run/feather/last-end 2> /dev/null) in crash | hang | disks) [ "$($BB cut -d. -f1 /proc/uptime)" -ge 259200 ]; return ;; esac

@@ -27,6 +27,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 export WORK=${WORK:-$HOME/.cache/feathernas}
 export OUT=${OUT:-$WORK/out}
 export VERSION=${VERSION:-$(date -u +%Y.%m.%d)}
+[[ $VERSION =~ ^[a-zA-Z0-9.-]{1,20}$ ]] || { echo "VERSION \"$VERSION\" needs 1 to 20 letters, digits, dots and lines: more do not fit into the image" >&2; exit 1; }
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(date -u -d "$(echo "${VERSION%%-*}" | cut -d. -f1-3 | tr . -)" +%s)}
 export KERNEL KERNEL_OUT=${KERNEL_OUT:-} UPDATE_URL=${UPDATE_URL:-} UPDATE_KEY=${UPDATE_KEY:-} BUILDROOT
 export FEATHER_SSH_KEY=${FEATHER_SSH_KEY:-} RELEASE=${RELEASE:-}

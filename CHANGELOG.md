@@ -40,6 +40,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **The way back never writes the flash memory of another NAS.** A disk from another NAS can bring the saved one of that NAS. `flash-ctl install` says so
   before it replaces that one, and how to keep it.
 - **The repair in the flash memory also works after the settings were lost or forgotten.** `flash-ctl install` began the installation once more then.
+- `flash-ctl` refuses a build of your own if its name does not fit into the flash memory, and a new build with such a name stops at once.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.
