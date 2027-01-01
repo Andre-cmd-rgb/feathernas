@@ -357,6 +357,9 @@ def boot_tools(s):
 # The two waits are read from the environment. The kernel hands words it does not know on its command line to
 # the first program as environment, so the tests can shorten them and the image needs no switch for it
 SHORT = "ignore_loglevel FIRST_WAIT=60 GUARD_WAIT=300"  # far enough apart for a slow computer
+# Ends "healthy". It starts others for its questions, and one that is over by itself before `kill` comes to it is no fault
+NOT_HEALTHY = ("i=0; while p=$(ps | grep -v grep | grep feather/healthy | awk '{print $1}'); [ -n \"$p\" ]; do "
+               "i=$((i + 1)); [ $i -lt 30 ] || exit 1; kill -9 $p 2> /dev/null; sleep 1; done")
 
 
 @test("A first start that nobody confirms goes back to QTS; without a disk it restarts")
@@ -376,7 +379,7 @@ def unconfirmed(s):
     # start-guard alone, when "healthy" is broken
     n.start(image=s.image, extra=SHORT)
     check(n.reachable(), "SSH")
-    n.ssh("kill -9 $(ps | grep -v grep | grep feather/healthy | awk '{print $1}')")
+    n.sh(NOT_HEALTHY)
     check(n.ended(700) == "reset", "start-guard did nothing")
     check("start-guard: this start was never confirmed" in n.console(), "another reason: " + n.console()[-500:])
 
@@ -12101,11 +12104,11 @@ def way_back(s):
     cases = {"network dead": (None, 600, ten),
              "page dead": (ruin("/usr/bin/featherd", "web"), 600, ten),
              "file server dead": (ruin("/usr/sbin/ksmbd.mountd", "ksmbd"), 600, ten),
-             "nothing dead, but the check itself never confirms": ("kill -9 $(ps | grep -v grep | grep feather/healthy | awk '{print $1}')", 1500, "start-guard: this start was never confirmed")}
+             "nothing dead, but the check itself never confirms": (NOT_HEALTHY, 1500, "start-guard: this start was never confirmed")}
     cases = {name: case for name, case in cases.items() if s.case(name)}
     machines = {}
     for name, (harm, after, words) in cases.items():
-        m = machines[name] = Nas(os.path.join(s.work, "back-" + re.sub(r"\W+", "-", name)), s.key)
+        m = machines[name] = Nas(os.path.join(s.work, f"back-{len(machines)}"), s.key)  # short: the path of a socket has 107 characters at most
         m.mine = []
         m.hurry(10)  # they do nothing but wait
         for d in (s.a, s.b):
