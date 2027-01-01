@@ -9,7 +9,8 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **A long upload goes on when you look at another tab.** If one file took more than an hour, the page was signed out meanwhile, and the files after it were not uploaded.
 - **A zip of a large folder arrives.** It broke off without a word if the page may not open a folder in it, if a file in it was being written, or with some
   200,000 files and more. Now it is complete, and a text in it names what is missing or was changed meanwhile.
-- **"Try again" after an Undo that lost the connection** works. The page said "It is too late to undo this", although the Undo was still running.
+- **"Try again" after an Undo that lost the connection** works. The page said "It is too late to undo this", although the Undo was still running, or everything
+  was back already.
 - **What you delete while a long list is still loading stays away.** It was deleted, but came back in the list.
 - **The page says why a fifth download at once does not begin.** The browser only showed a failed file with a number as its name.
 - **The page opens by the name of the NAS while it starts**, and says that it starts. Before, this only worked with its address.
@@ -45,14 +46,12 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **A program that moves a part of a large file to another place in the same file gets the right content.** If the NAS did this copy by itself, and the old and the
   new place overlapped, some parts of the new place were wrong. Copies from one file to another, as the Explorer makes them, did not have this.
 - **A USB stick with some kinds of damage no longer stops all copies from sticks** until the next restart.
-- **An encrypted connection stays when somebody else uses the same file.** The answer "please wait" came without encryption, and some PCs end the connection then.
+- **An encrypted connection stays when somebody else uses the same file.** Some PCs ended it then.
 - **Copying a file on the NAS says so if the disk is full.** When the NAS makes such a copy by itself, it could say "done" although the end of the file was missing.
 - **"Keep my files" says how the old folders come back.** If the settings are gone, the NAS does not know any more which folders were shared. The setup said
   "Make your first folder", as if nothing were there. Now it asks for the names that they had.
 - **The page says what to do when the fan does not turn,** and the drawing of the NAS shows the red light that the real one has. It only said "The fan does not answer", in yellow.
 - **More messages say what to do next:** when file sharing does not run, when the settings cannot be stored, and when the firewall or the new version has a problem.
-- **Undo does not say "It is too late" when everything is back.** That could happen if the connection was lost while the files were put back, or if that took
-  longer than 20 seconds.
 - **"Install" and "Go back" say that copies which are running will stop,** as "Restart" does.
 - **No cut words in the buttons of a window on a phone,** for example "Go back and restart".
 - **The setup says that a setup code is only for those who can log in by SSH.** A published version has no such login: there it is the button on the front.
