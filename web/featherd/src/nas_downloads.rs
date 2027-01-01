@@ -997,6 +997,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn a_tracker_with_other_letters() {
         let root = std::env::temp_dir().join(format!("featherd-letters-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
         made_up(&root, &[b"{\"name\":\"One\"},{\"name\":\"Two\",\"error\":2,\"error_string\":\"nicht verf\xfcgbar\"}"]);
         let all = NasLoads::new(&root).ask_all().unwrap();
         assert_eq!((all.len(), all[1].get("error_string").as_str()), (2, Some("nicht verf\u{fffd}gbar")));
@@ -1042,6 +1043,7 @@ mod tests {
         let all = vec![format!("{{{}}}", one.join(",")); torrents::MOST].join(",");
         assert!(all.len() < MAX_ANSWER * 4 / 5, "{} bytes, and no more than {MAX_ANSWER} are read", all.len());
         let root = std::env::temp_dir().join(format!("featherd-longest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
         made_up(&root, &[all]);
         assert_eq!(NasLoads::new(&root).ask_all().unwrap().len(), torrents::MOST);
         std::fs::remove_dir_all(&root).unwrap();

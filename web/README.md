@@ -319,7 +319,7 @@ old and new never meet: after an update, an open page gets a 404 and says that i
 - What Transmission says about a fault goes into the log without names. The page gets a sentence of our own (`fault()` in `downloads.rs`).
 - `featherd` asks Transmission every 2 seconds while somebody looks, else every 15, or every 2 minutes if there is nothing to do. When something is
   complete, it asks `feather-ctl` to take the files, and then the file helper to put them into their folder.
-- **Transmission speaks with strangers, so nobody trusts it:** its answers are at most 4 MB and only read as data, its names are only text, and it can never say
+- **Transmission speaks with strangers, so nobody trusts it:** its answers are at most 1 MB, have a minute, and are only read as data, its names are only text, and it can never say
   where files go. That stands in a list that only `feather-ctl` writes.
 - **Before Transmission deletes its own files,** the owner must have each of them: a second name of the same file, or the copy that was made, which has its
   size and time and no second name. Another file that is called the same and is as long does not count, and neither does one that was changed.
