@@ -566,8 +566,11 @@ if (window.visualViewport) visualViewport.addEventListener('resize', () => {
 
 const LEVELS = [['none', 'No access', 'Cannot open the folder'], ['read', 'Can open', 'Can look at files and copy them'], ['write', 'Can change', 'Can also add, change and delete files']];
 const host = () => conf?.conf?.name || me.name || 'nas';
-const windows = share => '\\\\' + host() + '\\' + share;
-const mac = path => 'smb://' + host() + '.local/' + path.split('/').map(code).join('/');
+// The name of the NAS in Tailscale if this page has come through it: then the one at home leads nowhere
+const far = () => live?.tailscale?.here;
+const windows = share => '\\\\' + (far() || host()) + '\\' + share;
+const local = () => far() || host() + '.local';
+const mac = path => 'smb://' + local() + '/' + path.split('/').map(code).join('/');
 // The address in the way of the device that shows the page
 const address = share => (/Win/.test(navigator.userAgent) ? windows : mac)(share);
 // The same as one reads it: nas/Photos/2026. Only what is copied has the form that the device wants
@@ -577,7 +580,7 @@ const copyRoad = (path, id) => copySign(address(path), id, 'Copy the address');
 function ways(f, ip) {
   const way = (t, text, to) => h('section', { class: 'way' }, h('h2', {}, t), h('small', {}, text), addr(f ? to : to.replace(/[\\/]$/, '')));
   const finder = 'In the Finder, choose Go, then Connect to Server.', apps = 'iPhone: in Files, tap the three dots, then Connect to Server. Android: use a file app that can open SMB.';
-  return [way('Windows', 'Paste this into the address bar of the Explorer.', windows(f || '')), way('Mac', finder, mac(f || '')), way('iPhone and Android', apps, 'smb://' + (ip || host() + '.local'))];
+  return [way('Windows', 'Paste this into the address bar of the Explorer.', windows(f || '')), way('Mac', finder, mac(f || '')), way('iPhone and Android', apps, 'smb://' + (ip || local()))];
 }
 const shares = () => [...conf?.conf?.shares || []].sort((a, b) => order(a.name, b.name));
 const people = () => conf?.conf?.users || [];
@@ -644,6 +647,7 @@ function worries() {
   if (c.update_state === 'rolled-back') warn.push(['The last update did not start properly. The NAS went back to the version before.', 'settings']);
   const u = noUpdates();
   if (u?.late) warn.push([u.text, 'settings']);
+  if (live.tailscale?.worry) warn.push([live.tailscale.worry, 'settings']);
   // Messages of the NAS itself: they turn its light red. Nothing twice, and notes are not worries
   for (const t of live.alerts) {
     if (live.notes?.includes(t) || (/^Disk \d.* failing/.test(t) && bad.some(b => b[0].startsWith(t.slice(0, 6))))) continue;
@@ -2518,6 +2522,8 @@ function settings() {
     mood.className = n ? 'soft' : 'sr';
     mood.textContent = n ? (n > 1 ? n + ' things need' : 'One thing needs') + ' your attention' : CALM;
   });
+  const reach = entry('link', 'tailscale', 'Tailscale', 'Reach the NAS from anywhere', 'Off', openTailscale);
+  tick.push(() => { reach.querySelector('.value').textContent = live?.tailscale?.says || 'Off'; });
   return [head('Settings'), h('div', { class: 'two settings' }, h('div', { class: 'col' },
     section('You',
       line(face(me.user), h('b', {}, me.user), 'Opens this page and your folders', button('Sign out', signOut, '', { id: 'logout' })),
@@ -2528,7 +2534,8 @@ function settings() {
     section('Network',
       entry('tag', 'name', 'Name of the NAS', '', host(), changeName),
       c.can_address && entry('globe', 'address', 'Address', c.network ? 'Fixed' : 'Chosen automatically by your router', c.network ? c.network[0].split('/')[0] : me.address, changeAddress),
-      c.signing && entry('shield', 'signing', 'Sign copies', 'So that nobody changes files on their way', signingNow()[3], changeSigning)),
+      c.signing && entry('shield', 'signing', 'Sign copies', 'So that nobody changes files on their way', signingNow()[3], changeSigning),
+      c.can_tailscale && reach),
 
     section('USB sticks',
       entry('usb', 'usb-when', 'Copy a whole stick', 'Only what is new on it', usbNow()[3], changeUsb)),
@@ -2588,6 +2595,14 @@ const changeSigning = () => dialog('Sign copies', shut => {
   windowFoot(shut, submit('Save')), () => which === signingNow()[0] ? shut() : apply(shut, '', [['signing', which]]));
 }, 'input:checked');
 
+// The window for it is a script of its own, tailscale.js. What its row says comes from the NAS, and so does what needs attention
+let tailscale = null;
+const needTailscale = once(() => bring('/tailscale-@MORE@.js', () => tailscale));
+async function openTailscale() {
+  const why = await needTailscale();
+  if (why) say(why === 'old' ? 'This page is from before an update. Load it again.' : SILENT, 'warn');
+  else if (page === 'settings') tailscale();
+}
 
 const changeName = () => dialog('Change the name', shut => {
   const f = field('Name of the NAS', { value: host(), maxlength: 15, required: true }, 'The page is at a new address afterwards. Copies that are running stop.');
@@ -2596,7 +2611,8 @@ const changeName = () => dialog('Change the name', shut => {
     if (n === host()) return shut();
     const r = await change(['name', n]);
     if (!r.ok) return r.text;
-    moved(n);
+    // Somebody far away does not reach the name at home, and the one of Tailscale changes as well
+    moved(far() ? live.tailscale.address : n);
   });
 }, 'input');
 

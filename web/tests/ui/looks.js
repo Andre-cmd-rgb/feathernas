@@ -72,6 +72,10 @@ async function pages(look, dark, [w, h]) {
 	await open('folders/%3Ausb-sdc2-9'); await wait(300); await look2('a USB stick'); ok(/DataTraveler 3\.0, part 2/.test(W.document.querySelector('h1').textContent), name + 'a USB stick', W.document.querySelector('h1').textContent);
 	await open('people'); run("addPerson(['Photos']); say('The NAS could not store that.', 'bad')"); await wait(300); await look2('a window'); W.document.querySelector('dialog .pick')?.click(); await wait(200); await look2('a list'); run('closeAll()');
 	await open('settings'); run('changePassword()'); await wait(200); W.document.querySelector('dialog .main').click(); await wait(200); ok(W.document.querySelector('dialog .error:not(:empty)'), name + 'a mistake is shown'); await look2('a mistake'); run('closeAll()');
+	W.document.body.append(...['tailscale-js', 'tailscale-css'].map(id => W.document.importNode(document.getElementById(id), true)));
+	const far = { on: true, state: 'connected', text: '', url: 'https://login.tailscale.com/a/1', name: 'nas.tail1234.ts.net', address: '100.100.1.2', account: 'you@example.com', expires: 1, online: false, server: '', says: 'Needs attention', worry: 'The key ends in 5 days.', here: '', home: '' };
+	n.state.conf.can_tailscale = true; n.live.tailscale = { on: false }; n.live.rev = 'c'; await until('#tailscale'); await wait(2300); W.document.getElementById('tailscale').click(); await until('#tail-on'); await look2('Tailscale is off');
+	for (const t of [{ ...far, state: 'login' }, far, { ...far, url: '' }, { ...far, state: 'expired', url: '' }, { ...far, state: 'failed', url: '', text: 'There is no internet.' }]) { n.live.tailscale = t; await wait(2300); await look2('Tailscale: ' + t.state); } ok(/There is no internet/.test(W.document.querySelector('dialog').innerText), name + 'the window for Tailscale'); run('closeAll()');
 	run("me.phase = 'setup'; stepName()"); await wait(200); await look2('setup');
 	ok(!wide.length, name + 'nothing is wider than the window', wide); ok(!weak.length && texts > 150, name + `all text can be read (${texts} texts, the weakest ${least.toFixed(1)} to 1)`, weak.slice(0, 6));
 	close(name);

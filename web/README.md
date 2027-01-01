@@ -20,6 +20,7 @@ the same code (`common/`), so a mistake in one does not open the other. No shell
     cargo run -p featherd -- --demo=trouble    a NAS that needs attention
     cargo run -p featherd -- --demo=failed     a disk stopped working, with notes about what happened
     cargo run -p featherd -- --demo=readonly   the disks refuse to be written, and there is no internet
+    cargo run -p featherd -- --demo=tailscale-connected   the window for Tailscale in one state, --help has them all
 
 The demo invents its data, says so on the page and works on Windows, macOS and Linux. In the setup demo the
 button on the front presses itself after 12 seconds; the setup code is `abcd-efgh-jkmn-pqrs`.
@@ -259,7 +260,7 @@ The list at the end of a zip stays in memory, at most 24 MB.
 ### Looking at files
 The window for pictures, videos, texts and Markdown is a script of its own like Downloads (below): `ui/viewer.js` with `viewer.css`, loaded when somebody opens
 the first file or selects the first picture. `SEEN` in `app.js` is the same list as `SHOWN` in `files.rs`, and a unit test compares them.
-What copies from a USB stick (`ui/stick.js`) is another one. The window that asks for a folder (`ui/picker.js` with `picker.css`) is a part of it and of Downloads.
+What copies from a USB stick (`ui/stick.js`) is another one, and so is the window for Tailscale (`ui/tailscale.js`). The window that asks for a folder (`ui/picker.js` with `picker.css`) is a part of it and of Downloads.
 
 - The NAS only sends the file as it is. Nothing is made smaller there, its processor is too slow for that.
 - One picture is loaded ahead, never more. Whatever is not on the screen any more is stopped, so that the NAS is free again.
@@ -347,13 +348,39 @@ elsewhere, and not at all in a hidden tab. Without a visitor both programs only 
 New files are 0664, new folders 0775. The helper never changes owner or mode of anything that exists, and never the rules of a folder.
 Known limit: folders whose path has more than 4096 bytes can be moved into the bin, but not opened, counted or deleted for good.
 
+## Tailscale
+The row in the Settings is only there if the system has the part for it (`can_tailscale`). `feather-ctl` does the work and writes `/run/feather/tailscale.json`,
+`featherd/src/tailscale.rs` reads it, and the page shows it. What is in the file comes partly from a program that talks to the internet, so nothing is passed on as it is:
+
+- The file may have 8 KB. Each field is checked and made anew: the address must be in 100.64.0.0/10, the name one of the internet, account and text without signs that
+  nobody sees. A damaged file is shown as `failed`, never as off.
+- **The link to sign in** must be `https` at `login.tailscale.com` or at the server that the owner has chosen, and `http` only if that server has none. Until somebody has used it, it is
+  worth as much as a password: whoever opens it first gets the NAS into their network. So it is only in the answers for somebody who is signed in, and only while it is needed.
+- `GET /api/live` has it as `tailscale`. `says` is the word in the row, `worry` a sentence for Home, or empty. `here` is the name of the NAS for somebody who has come through
+  Tailscale, else empty, and `home` its address at home. With `here`, the addresses of folders have that name too, and the window says before it
+  switches off that this page ends and where the other one is.
+
+Who is let in is `let_in` in `auth.rs`:
+
+| Visitor | What they have opened | |
+|---|---|---|
+| at home | an address at home | as always |
+| in 100.64.0.0/10 | the address of the NAS in Tailscale, while it is on | let in. They need the login like everybody else |
+| in 100.64.0.0/10 | any other address | not let in. Some internet providers give such addresses to their customers, so they can be strangers |
+| at home | the address in Tailscale | not let in, nobody gets there this way |
+
+- This is looked at again for each request, so a connection that is still open ends when Tailscale is switched off.
+- The name in Tailscale, whole or only its beginning, counts only for a visitor from there. At home it is none of the NAS.
+- **A NAS without an owner does not get one through Tailscale.** Its page says that the login has to be made at home.
+- The address of the NAS cannot be changed from there, because somebody has to open the page at the new one within two minutes.
+
 ## Security
 **The page uses plain HTTP and is meant for the home network only.** Someone who can listen in on the network,
 for example on a Wi-Fi with a known password, can read the password while you sign in and can take over the
 session. A certificate that browsers trust is not possible for a device at home without outside help. For a
 safe way over a network you do not trust, use SSH: `ssh -L 8080:localhost:80 root@nas`, then
-`http://localhost:8080`. `featherd` refuses visitors that do not come from a private address, so a port opened
-in the router by mistake does not show the page to the internet.
+`http://localhost:8080`, or [Tailscale](#tailscale), which encrypts all the way to the NAS. `featherd` refuses visitors that do not come from a private
+address or through Tailscale, so a port opened in the router by mistake does not show the page to the internet.
 
 What is done against the two attackers we planned for:
 

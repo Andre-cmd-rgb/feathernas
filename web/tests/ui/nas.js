@@ -46,14 +46,18 @@ nas.restart = async time => {
 };
 // Downloads as in web/README.md: a test puts the answer here. null: a system without them. `load`: what was asked for, returns the answer
 nas.loads = null;
-nas.second = nas.stick = 200;
+nas.second = nas.stick = nas.tailscale = 200;
 nas.load = () => ({ ok: true, text: '' });
 window.fetch = async (url, o) => {
 	// `second`: the status of its script, 0 if the NAS does not answer
 	if (url.startsWith('/downloads-') && nas.second !== 200) { asked.push('second'); if (!nas.second) throw new TypeError('Failed to fetch'); return { ok: false, status: nas.second, text: async () => '' }; }
 	if (url.startsWith('/downloads-')) return { ok: true, status: 200, text: async () => 'const SECOND = ' + JSON.stringify(document.getElementById('second-css').textContent) + ';\n' + document.getElementById('second').textContent };
-	// What copies from a USB stick. `stick`: the status of its script, 0 if the NAS does not answer
-	if (url.startsWith('/stick-')) { asked.push('stick'); if (!nas.stick) throw new TypeError('Failed to fetch'); return { ok: nas.stick === 200, status: nas.stick, text: async () => 'const STICK = ' + JSON.stringify(document.getElementById('stick-css').textContent) + ';\n' + document.getElementById('stick').textContent }; }
+	// What copies from a USB stick, and the window for Tailscale. `stick`, `tailscale`: the status of the script, 0 if the NAS does not answer
+	for (const [name, css, js] of [['stick', 'stick-css', 'stick'], ['tailscale', 'tailscale-css', 'tailscale-js']]) if (url.startsWith('/' + name + '-')) {
+		asked.push(name);
+		if (!nas[name]) throw new TypeError('Failed to fetch');
+		return { ok: nas[name] === 200, status: nas[name], text: async () => 'const ' + name.toUpperCase() + ' = ' + JSON.stringify(document.getElementById(css).textContent) + ';\n' + document.getElementById(js).textContent };
+	}
 	const path = url.replace('/api/', '');
 	asked.push(path);
 	if (nas.slow) await new Promise(r => setTimeout(r, nas.slow));
