@@ -61,6 +61,9 @@ What people who use or build featherNAS notice. The newest release is at the top
   that works stay open, the page says which disk is missing and which folders were on it, and a new disk can take its place. Only the new one is erased.
 - **After a dead disk of "Big", or of a NAS with one disk, the page Disks offers to begin again** with the disks that are in the NAS. Before, nothing did. The shared
   folders come back empty, for the same people. So does a folder that was on one of two separate disks.
+- **The page Disks shows the steps also when a disk is there but damaged.** One of two separate disks that could not be opened looked healthy there, and only Home had the message.
+- **"Looking for disks" ends.** With a dead disk in the NAS, the page could go on saying it until something was plugged in or out.
+- **A message about an old disk beeps once.** "This disk has settings and files of its own" and two others beeped again after each change on the page.
 - **The guide has a way for a NAS without any disk of its own left,** while QTS is still in its flash memory: "New disks, and nothing on them". Nobody has tried it on a real NAS yet.
 - **The guide gets the newest published version by itself,** and a try that did not work is not in the way of the next one. It named a version that was not published.
 
