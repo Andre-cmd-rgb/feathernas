@@ -25,6 +25,11 @@ the same code (`common/`), so a mistake in one does not open the other. No shell
 The demo invents its data, says so on the page and works on Windows, macOS and Linux. In the setup demo the
 button on the front presses itself after 12 seconds; the setup code is `abcd-efgh-jkmn-pqrs`.
 
+As root, for example in a container, it says "the user `feather` is missing" and stops: it never stays root, and only the NAS has that user. Start it as somebody else:
+
+    cargo build -p featherd && install -m 755 target/debug/featherd /tmp/
+    setpriv --reuid=nobody --regid=nogroup --clear-groups /tmp/featherd --demo
+
 ## Build and test
     ./build.sh                                 for the NAS, into dist/ (what the image needs: dist/INSTALL.md)
     cargo test                                 on any computer
