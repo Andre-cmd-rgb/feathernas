@@ -14,7 +14,8 @@ pub const STATUS: &str = "/run/feather/tailscale.json";
 
 const BAD: Msg = Msg::Borrowed("Write the server as https://NAME, or as http://ADDRESS if it is in your home, for example http://192.168.1.5:8080.");
 
-/// The addresses that Tailscale gives to devices: 100.64.0.0/10
+/// The addresses that Tailscale gives to devices: 100.64.0.0/10. Some internet providers use the same ones, so one of them alone says
+/// nothing about who it is
 pub fn in_tailnet(a: Ipv4Addr) -> bool {
     let [a, b, ..] = a.octets();
     a == 100 && b & 0xc0 == 64

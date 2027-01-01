@@ -3,6 +3,7 @@
 //! nothing else gets to the page.
 
 use feather_common::json::Json;
+use feather_common::tailscale::in_tailnet;
 use feather_common::util::read_small;
 use feather_common::obj;
 use std::io::ErrorKind::NotFound;
@@ -31,11 +32,6 @@ pub struct Tailnet {
     expires: u64,
     online: bool,
     server: String,
-}
-
-/// 100.64.0.0/10. Some internet providers use the same addresses, so one of them alone says nothing about who it is
-pub fn in_tailnet(a: Ipv4Addr) -> bool {
-    a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64
 }
 
 /// Whether it is `https`, and the host of an address. What a browser could take for another host than we do is none at all

@@ -1,8 +1,8 @@
 //! Who may talk to us: host names, sessions, slow-down after wrong passwords, and the button on the
 //! front of the NAS during setup. All of it lives in memory only.
 
-use crate::tailscale::in_tailnet;
 use feather_common::settings::Settings;
+use feather_common::tailscale::in_tailnet;
 use feather_common::util::{hex, random, same, unhex};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};

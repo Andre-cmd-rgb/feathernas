@@ -205,7 +205,7 @@ pub fn enter(env: &Env) -> Res<String> {
     };
     let e = match hand_over_as_3_and_4() {
         // Long before the limit above it tidies up more often
-        Ok(()) => world.become_program(c"/bin/tailscale", &[c"tailscale"], &[c"GOMEMLIMIT=64MiB", c"GOGC=50", c"SSL_CERT_FILE=/etc/ssl/cert.pem"]),
+        Ok(()) => world.become_program(c"/bin/tailscale", &[c"tailscale"], &[c"GOMEMLIMIT=64MiB", c"SSL_CERT_FILE=/etc/ssl/cert.pem"]),
         Err(e) => e,
     };
     Err(format!("The program for Tailscale could not be started: {e}").into())

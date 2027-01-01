@@ -795,7 +795,6 @@ impl Demo {
                 Err("This is only a demo, there is no NAS to restart.".into())
             }
             Cmd::Torrents(_) => Err("Downloads have a page of their own.".into()),
-            Cmd::Tailscale(_) => Err("This is only a demo, there is no NAS to reach.".into()),
             Cmd::DisksScan => {
                 i.looked.get_or_insert_with(Instant::now);
                 ok
