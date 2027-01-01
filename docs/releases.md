@@ -4,10 +4,10 @@
 |---|---|---|
 | **CI** | every push to `main` or `try/...`, every pull request, unless only documents have changed | scripts and workflows, boot tests, web tests, size limits, kernel settings, the kernel with only the required patches and with every series |
 | **Documents** | the same, when a document has changed | seconds: do the documents name only links, files and commands that exist? |
-| **Image** | the same, when something in the image changed | the whole image, all emulator tests, the page in Chrome, Firefox and WebKit (the engine of Safari), a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
+| **Image** | the same, when something in the image or in a part changed | the whole image, the parts that are needed, all emulator tests, the page in Chrome, Firefox and WebKit (the engine of Safari), a rehearsal of the signing. Under **Artifacts**: the image and `report.md` |
 | **Twin** | every pull request, when something in the image changed; by hand | nearly all emulator tests with the same system for a PC, in about ten minutes, see [tests/twin](../tests/twin/README.md). It never decides about a release |
 | **Release** | a tag such as `v1.0.0` or `v1.1.0-beta.1`; by hand = rehearsal | builds, tests, puts the sources together, makes a **draft** that only the owner sees |
-| **Upstream** | Mondays, or by hand | looks for new Linux 6.18.x, Buildroot and packages, checks their signatures, opens a pull request and starts CI and Image on it |
+| **Upstream** | Mondays, or by hand | looks for new Linux 6.18.x, Buildroot, packages, Tailscale and Go, checks their signatures or checksums, opens a pull request and starts CI and Image on it |
 
 **To try something before it is on `main`:** push it to a branch `try/NAME`. **CI** and **Image** run for it as they do for
 `main`. Delete the branch afterwards: `git push origin --delete try/NAME`. The repository is public, so only push
@@ -76,10 +76,11 @@ also needs a change in a script that is in the key.
 | `feather-tools/src` | a list of checksums in `rootfs/build.sh` | itself, 2 s |
 | the kernels | `kernels.sh key` | `kernel/`, the kernel's version. `ccache` then has the files that are still the same |
 | web programs | `web.sh key` | `web/`, but not of `web/tests` |
-| the compiler of the part for downloads | `parts.sh compiler` | its settings, the version of Buildroot |
+| a part, for the tests | `parts.sh key NAME` | its folder in `parts/` |
+| the compiler of the part `torrents` | `parts.sh compiler torrents` | its settings, the version of Buildroot |
 | older versions | `older.sh keys` | patches of the emulator's kernel, the last release |
 
-**A release uses them too.** What guards it is `scripts/release-sign.sh`: it builds image and part once more on the owner's PC, from the sources alone, and
+**A release uses them too.** What guards it is `scripts/release-sign.sh`: it builds the image and each part once more on the owner's PC, from the sources alone, and
 signs nothing that is not the same byte for byte. A finished package that is not what its sources give would be found there.
 
 **When an earlier test counts for a release:** its run had the same tests and the same files, and the job **Same as tested before** proves that it had the
@@ -104,6 +105,23 @@ the run loads QNAP's own recovery CD for this model from QNAP and keeps nothing 
 **What is tested is what is shipped:** the emulator gets the same system file as the NAS, plus a throwaway SSH key
 and a kernel for the emulated machine. Which patch series are in the kernel is `KERNEL_SERIES` in
 `.github/build.env`; `build-info.txt` lists every patch.
+
+## Parts
+What a NAS loads by itself when somebody switches it on is a file of its own beside the image, a **part**. Each has a folder in `parts/`:
+
+| Part | For | Made from |
+|---|---|---|
+| `torrents` | [Downloads](guide.md#downloads-and-the-vpn) | Transmission, with a Buildroot of its own |
+| `tailscale` | [reaching the NAS from anywhere](guide.md#from-anywhere-with-tailscale) | Tailscale, with the compiler of Go |
+
+**The list of them is the folder:** whatever has a folder there with a file `kind` in it is built, tested, compared, signed and published, in every workflow and script, without another list.
+That file says the name and a number, for example `torrents-1`. The number goes up when a part no longer fits older systems. A new part also needs: `build.sh` and `pack.sh` in its folder, its lines in
+`.github/scripts/parts.sh`, its largest size in `rootfs/overlay/usr/lib/feather/part`, and a kind in `.github/scripts/emulator-tests.py`.
+
+- A test that needs one gets it as `TORRENTS_IMAGE` or `TAILSCALE_IMAGE`, see [tests/README.md](../tests/README.md). Only these tests wait for the parts.
+- A part has the version of its release, and a NAS takes none that is older than its system. **So every release needs all of them,** also if nothing in them has changed: neither the draft nor
+  `release-sign.sh` goes on without one.
+- **Older releases keep theirs.** Which parts a release has, `release-sign.sh` reads from its tag, not from the folder of today. Up to v1.1.0 it is only `torrents`.
 
 ## Names and versions
 - **The name** is what people see: `v1.0.0`, `v1.0.1`, `v1.1.0-beta.1`, `v1.1.0`. It is the tag, and it only goes up. A beta
@@ -144,16 +162,17 @@ turns a tag into both, on GitHub and on the PC.
        git tag -a v1.0.0 -m "The first version for everybody"
        git push origin v1.0.0
 
-4. Wait for the run **Release**. It ends with a draft: image, the part for downloads, sources, checksums, test report. Nothing is
+4. Wait for the run **Release**. It ends with a draft: image, its [parts](#parts), sources, checksums, test report. Nothing is
    signed or visible yet.
 5. In Git Bash, with the key at hand:
 
        scripts/release-sign.sh v1.0.0 /e/feathernas-signing.key
 
    This builds the same release again on the PC (WSL `nas-build`, about an hour and a half), and goes on only if the image and
-   the part for downloads are equal byte for byte. Then it signs both, shows what it is about to publish, and asks. If it stops in between, for example because the
+   each part are equal byte for byte. Then it signs them, shows what it is about to publish, and asks. It also stops if the draft has a file that does not
+   belong there, because its signature would count for that too. If it stops in between, for example because the
    internet is gone, give the same command again: nothing is visible before the last step. That builds as long again, unless you have built
-   before with `scripts/release-build.sh` and give the image as a third argument.
+   before with `scripts/release-build.sh` and give the image as a third argument. The parts have to lie beside it, as that script leaves them.
 6. Look at it like a NAS: Settings, Updates, Look for updates must offer it. Then do step 3 of the [installation](install.md#a-published-release)
    on a PC, down to the three checks.
 
@@ -163,7 +182,9 @@ Fix the fault on `main`, delete the tag and set it again:
     git push --delete origin v1.0.0
     git tag -d v1.0.0
 
-To try everything without a draft: Actions, **Release**, "Run workflow".
+To try everything without a draft: Actions, **Release**, "Run workflow". What comes after it, the draft and the signing, **CI** tries each time with a made-up
+release, a made-up GitHub and a key that it throws away: with both parts, with one and with none, and with drafts in which somebody has damaged, exchanged or added something
+(`.github/scripts/rehearse-release.sh`, a minute, as root). After a change of these scripts, run it before you push.
 
 ## Take a release back
 There is a bad fault in a version that is published already:
@@ -197,7 +218,9 @@ The script only signs tags that were made on this PC, so a tag from a stolen acc
 | `feathernas.img` | the update: 512 bytes signed header, then the image |
 | `feathernas-<name>.uimg` | the same system without the header, for a first [installation](install.md) |
 | `feathernas-torrents.part` | the program for Downloads (Transmission), signed like the update. Only a NAS where somebody switches Downloads on loads it |
-| `feathernas-torrents-<name>.tar.xz`, `feathernas-torrents-<name>-sources.tar` | the same without the header, and source and licences of everything in it |
+| `feathernas-tailscale.part` | the program for Tailscale, in the same way. Only releases after v1.1.0 have it |
+| `feathernas-torrents-<name>.tar.xz`, `feathernas-tailscale-<name>.tar.xz` | the same two without the header |
+| `feathernas-torrents-<name>-sources.tar`, `feathernas-tailscale-<name>-sources.tar` | source and licences of everything in them |
 | `feathernas-<name>-sources.tar` | source and licences of everything in it: Linux, Buildroot packages, Rust crates, this repository |
 | `report.md` | emulator test results |
 | `SHA256SUMS`, `SHA256SUMS.sig`, `update.pub.pem` | checking by hand |
@@ -211,9 +234,7 @@ The NAS asks one fixed address once a day:
 repository is public. The web page has no button to upload an update; without GitHub, only
 `/usr/lib/feather/update install FILE` over SSH is left.
 
-**The part for downloads** lies beside it, under `.../latest/download/feathernas-torrents.part`. It has the version of its release, and a
-NAS takes none that is older than its system. **So every release needs one,** also if nothing in it has changed: neither the draft nor
-`release-sign.sh` goes on without it. The number in `parts/torrents/kind` goes up when a part no longer fits older systems.
+**The [parts](#parts)** lie beside it, for example under `.../latest/download/feathernas-torrents.part`. Only a NAS where somebody has switched them on asks for them.
 
 By hand, in the folder with the files (compare `update.pub.pem` with `rootfs/update.pub` first):
 
@@ -223,20 +244,24 @@ By hand, in the folder with the files (compare `update.pub.pem` with `rootfs/upd
 ## New versions from others
 **Upstream** checks signatures with the public keys in `.github/keys/` (Linux: Greg Kroah-Hartman or Sasha Levin,
 and kernel.org's list; Buildroot: Arnout Vandecappelle; wsdd2: Debian). ksmbd-tools and Monocypher are not signed by
-their makers: there only the published checksum is compared. It also checks every week that the checksums we
+their makers: there only the published checksum is compared. Tailscale comes as a module of Go: its checksum and those of all modules that it needs are compared with Go's public list
+(`sum.golang.org`), which cannot be changed afterwards without somebody noticing. Only its versions with an even second number count, such as 1.106, the others are trials. Go itself comes with the
+checksums of go.dev, and stays in its series, such as 1.27, as long as that gets corrections and Tailscale needs no later one. **Upstream** also checks every week that the checksums we
 already use are the official ones. It never merges and never releases. If somebody else commits to its branch
 `upstream/update`, it leaves it alone.
 
 The actions and the Rust crates get pull requests from Dependabot, monthly.
 
 **Not covered:**
+- a new module in the part for Tailscale: then its sources cannot be put together, until somebody has looked at its licence and put it into
+  [the list](../parts/tailscale/README.md)
 - the part for downloads: Transmission (`parts/torrents/package/transmission-feather`) and the certificates (`CACERT` in
   `parts/torrents/build.sh`). Its curl and mbedTLS come with Buildroot. Transmission speaks with strangers, so look at
   [its releases](https://github.com/transmission/transmission/releases) before each release
 - a new kernel series after 6.18 or a new Buildroot series. The run reminds you
-- the browsers: the container in `ci.yml` and `image.yml` with `.github/browsers.txt`, always the same version in all, and
+- the browsers: the container in `image.yml` with `.github/browsers.txt`, always the same version in all, and
   Chrome in `.github/tools.env`, where the emulator for single programs is too
-- the Debian build container, named in `ci.yml`, `image.yml` and `upstream.yml`, the same in all
+- the Debian build container, named in `ci.yml`, `image.yml`, `twin.yml` and `upstream.yml`, the same in all
 - fixes for ksmbd that never reach 6.18. Once a month, look through `fs/smb/server` in mainline Linux
 
 ## Settings on GitHub

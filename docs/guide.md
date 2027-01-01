@@ -8,14 +8,14 @@ name that you gave it in the place of `nas`, or `http://` and its address, for e
    Keep a second copy of everything that matters somewhere else.
 2. **Wait a minute** after a copy, before you delete the original or cut the power. A file from the last minute before a power cut can be missing or
    empty, although Windows showed no error.
-3. **Keep the NAS out of the internet.** Open no port for it in your router.
+3. **Keep the NAS out of the internet.** Open no port for it in your router. From outside your home you reach it [with Tailscale](#from-anywhere-with-tailscale).
 4. **This is young.** It has run on one real NAS until now. Where this page says "not tried", only the [emulator](../tests/README.md) has seen it: a program on a PC
    that imitates the NAS.
 
 | | |
 |---|---|
 | [First start](#first-start-and-owner) · [Connect](#connect) | [People and folders](#people-and-folders) · [Files in the browser](#files-in-the-browser) · [Recycle bin](#the-recycle-bin) |
-| [USB sticks](#usb-sticks) · [Disks](#disks) | [Updates](#updates) · [Downloads and the VPN](#downloads-and-the-vpn) · [Settings](#settings) · [Power cut](#power-cut) |
+| [USB sticks](#usb-sticks) · [Disks](#disks) | [Updates](#updates) · [Downloads and the VPN](#downloads-and-the-vpn) · [From anywhere](#from-anywhere-with-tailscale) · [Settings](#settings) · [Power cut](#power-cut) |
 | [When something is wrong](#when-something-is-wrong) | [Lights](#the-status-light) · [Beeps](#the-beeps) · [Report a fault](#report-a-fault) · [What it cannot do](#what-it-cannot-do) |
 
 ## First start and owner
@@ -265,6 +265,89 @@ without it.
 
 *New, and tried in the emulator only. How much it slows down copies on a real NAS nobody has measured yet.*
 
+## From anywhere, with Tailscale
+Tailscale joins your devices to a small private network of their own, wherever they are. If the NAS is in it, you reach the page and your folders from
+outside as if you were at home, and no port of your router is open for it. **It is off until you switch it on.**
+
+*Tailscale is a service of Tailscale Inc.; featherNAS is not made or endorsed by them.* You need an account there, and their app on each device that you
+take with you.
+
+### Switch it on
+Do this at home.
+1. Settings, Network, "Tailscale", then "Switch on". The NAS loads the program for it, once.
+2. "Open the link and sign in" with your account at Tailscale. Or copy the link and open it on your phone. **Give it to nobody:** whoever opens it first can
+   take the NAS into their own network.
+3. If the page says "Allow the NAS in your network", somebody has to do that in the admin console of Tailscale, at "Machines".
+4. The page says "Connected" and shows the addresses. Put the app of [Tailscale](https://tailscale.com/download) on your phone and your PC, and sign in there with the
+   same account.
+
+### Use it
+The app has to be switched on. The window "Tailscale" shows your own addresses and copies them. They look like this:
+
+| On | How | Example |
+|---|---|---|
+| every device | the page, in the browser | `http://100.101.102.103` |
+| Windows | the address into the address bar of the Explorer | `\\100.101.102.103\Photos` |
+| Mac | Finder, Go, Connect to Server | `smb://100.101.102.103/Photos` |
+| iPhone, iPad | Files, the three dots, Connect to Server | `smb://100.101.102.103` |
+| Android | a file app that can open SMB | `smb://100.101.102.103` |
+
+- Name and password are the same as at home.
+- These addresses also work at home, as long as the app is on. At home the [usual ones](#connect) are the shorter way.
+- Instead of the number there is also a name, such as `nas.tail1234.ts.net`, if your Tailscale network has "MagicDNS" switched on.
+- It can never be faster than what the internet at your home sends, which is often much less than what it receives.
+- The first setup and a change of the address of the NAS only work at home.
+
+### What goes through it, and what does not
+- **Only the page and the shared folders**, and SSH if [your own build](install.md#your-own-build) has a key. The other devices in your home cannot be reached through the NAS, and it is no way
+  into the internet either.
+- The NAS opens no connection to your other devices. Updates and torrents go the same way as before.
+- **Who is in your Tailscale network can open the sign-in of the NAS**, if you have set no other rules there. Without a name and a password of the NAS it ends there.
+- **Tailscale's server sees** which devices you have, their names and addresses, also the internet address of your home, and when they are connected. **It never sees your files.** If two devices
+  find no direct way to each other, a server of Tailscale passes the data on. They are encrypted, and it cannot read them.
+
+More: [SECURITY.md](../SECURITY.md#known-limits).
+
+### The key ends
+At Tailscale, a device has to sign in again after some time, usually after 180 days. **If you miss that, nobody reaches the NAS from outside**, until somebody does it at home. The
+page warns 14 days before, so look at it now and then.
+
+- Settings, Network, "Tailscale", "Renew", and open the link. That works from outside too, as long as the key has not ended.
+- Or never again: in the admin console of Tailscale, at "Machines", the menu beside the NAS, "Disable key expiry". [More at Tailscale](https://tailscale.com/kb/1028/key-expiry).
+
+### Switch it off, or leave
+| | What happens |
+|---|---|
+| "Switch off" | nobody reaches the NAS from outside any more. When you switch it on again, it is the same device, and nobody has to sign in |
+| "Sign out" | the NAS leaves your Tailscale network, forgets its key and switches Tailscale off. If the server did not answer meanwhile, remove the NAS from the list of your devices at Tailscale yourself |
+
+If you do that from outside, you cut off your own way. Only at home can you switch it on again.
+
+### If you do not reach it from outside
+Look at home first, or ask somebody there, what the window "Tailscale" says.
+
+| | |
+|---|---|
+| the app | is it switched on, and signed in to the same account? Does its list have the NAS? |
+| "Connected", but this device does not reach it | try another network: some in hotels and companies let nothing like this through |
+| "The key has ended" | [sign in again](#the-key-ends), at home |
+| "Tailscale is waiting" | the disks, the clock or the internet are not ready. It goes on by itself |
+| "Tailscale does not work" | the page says why. Addresses from 100.64.0.0 to 100.127.255.255 belong to Tailscale: if your router gives one of those to the NAS, it cannot be used |
+| the list of Tailscale says that the NAS is offline | the power or the internet at home may be gone, and nobody can change that from outside |
+
+### Your own server
+Instead of the one of Tailscale, a server with [Headscale](https://headscale.net) that you run yourself can bring your devices together. Only over SSH, and while Tailscale is off:
+
+```sh
+ssh root@192.168.1.50 /usr/lib/feather/feather-ctl tailscale server https://headscale.example.org
+ssh root@192.168.1.50 /usr/lib/feather/feather-ctl tailscale server -       # the one of Tailscale again
+```
+
+Then go on as above: the link leads to your server. It has to be `https`, or `http` if it is in your home. With another server the NAS is a new device. Nobody has tried it with a real
+Headscale yet.
+
+*All of this is new. It has not run on a real NAS yet, and nobody has measured how fast copies are this way.*
+
 ## Settings
 | | |
 |---|---|
@@ -273,6 +356,7 @@ without it.
 | Colours | the look of the page, on all devices |
 | Name of the NAS | afterwards the page and the folders are at a new address, and copies that are running stop |
 | Address | automatic is right for most homes. **After a change, open the new address within two minutes**, or the NAS goes back to the old one |
+| Tailscale | [reach the NAS from anywhere](#from-anywhere-with-tailscale) |
 | Power | "Restart", "Shut down". The power button on the front shuts down as well. Wait until the lights are out before you unplug it |
 | QNAP system | only until the [last step of the installation](install.md#14-into-the-flash-memory): starts the old system once, for repairs. [Read this first](install.md#two-ways-to-lose-everything), and set nothing up there |
 
@@ -336,7 +420,7 @@ ssh root@192.168.1.50 /bin/dmesg > nas-log.txt
 flash memory (`mtd*.bin`), your settings or passwords. A hole in the security does not belong in an issue: [SECURITY.md](../SECURITY.md).
 
 ## What it cannot do
-- be reached from outside your home, and it should not be
+- be reached from outside your home without [Tailscale](#from-anywhere-with-tailscale), and it should not be
 - keep the page or the disks secret: neither is encrypted. Somebody in your network who listens can read the password when you sign in, and whoever has a disk can read it
 - send a message by e-mail or to your phone. Look at the light and at the page now and then
 - copy your files to a backup disk by itself. Do that from a PC

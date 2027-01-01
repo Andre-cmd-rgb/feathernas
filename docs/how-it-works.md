@@ -49,7 +49,7 @@ while it runs. Whatever happens to a running system, the next start is clean.
 - A few small files survive a restart: logins, folders, name, network. They are packed into one block of 64 KB, stored
   twice in turn on each disk. A power cut while saving costs at most the last change.
 - SSH only listens if there is a key, stored by you or built into your own image. There are no passwords for it.
-- The firewall lets in only what is used, and only from private addresses.
+- The firewall lets in only what is used, and only from private addresses. With [Tailscale](#from-anywhere-tailscale), also from the devices of your own Tailscale network.
 
 More: [rootfs/README.md](../rootfs/README.md), and [INTERFACES.md](../rootfs/INTERFACES.md) with the names of all files
 and commands.
@@ -107,8 +107,8 @@ Two small programs in Rust, one of them in two roles:
 - `feather-ctl` runs as root and makes the changes. It accepts a short list of commands and checks each one again.
 - `feather-ctl files` opens, moves and deletes files for the page. It has no rights except for the shared folders.
 
-The page is one file with no parts from elsewhere, about 60 KB on the wire. Only Downloads is a second one, 15 KB, which comes when somebody
-opens it. It asks for new numbers only while somebody looks at it. The NAS writes down the numbers for the graphs by itself, in memory.
+The page is one file with no parts from elsewhere, about 60 KB on the wire. What not everybody needs is in small files of its own, which come from the NAS when
+somebody opens it: Downloads, the pictures and videos, the copy from a USB stick, and Tailscale. The page asks for new numbers only while somebody looks at it. The NAS writes down the numbers for the graphs by itself, in memory.
 
 There is no default password. For the first login you press the button on the front of the NAS, which shows that
 the box is yours.
@@ -121,6 +121,21 @@ File sharing, the page and updates do not go through it. The owner drops the Wir
 on the page. Without a VPN it is possible too, after a clear question.
 
 More: [vpn.md](vpn.md), also on what a VPN does not hide.
+
+## From anywhere: Tailscale
+Off until the owner [switches it on](guide.md#from-anywhere-with-tailscale). Until then nothing of it is loaded and nothing runs. Then the NAS gets a second part, as it gets
+the one for the torrents: signed, loaded from the release, checked and kept on the disks.
+
+- **The program** is a small one of ours, in Go, around Tailscale's own code. It finds the other devices and encrypts, and it is the end of the tunnel. It runs as a user without any rights,
+  in a folder in which there is nothing but itself and the list of certificate authorities, and gets two things from us: a network device (`tailscale0`) and a line to its supervisor.
+- **The supervisor** is `feather-ctl tailscale run`, as root. It makes the device, sets the address, keeps what the program has to remember, and starts it again if it
+  falls silent. It believes nothing that the program says: an address, a name or a link that does not look exactly as it should is thrown away.
+- **The firewall** lets in from there only the page, the shared folders, SSH and the question "are you there?" (ping). The NAS answers, and opens no connection into that network. The program itself
+  reaches neither the services of the NAS nor the devices in your home, except for a direct connection to one that has Tailscale too, and a server of your own if it is there.
+  While it is on, one more port takes encrypted packets (UDP 41641), and the program throws away whatever does not come from your network.
+- What the page and the file server hear from there goes the same way as at home, with the same sign-in.
+
+Why it is made like this: [decisions](decisions.md#from-outside). What is in it: [parts/tailscale](../parts/tailscale/README.md). Files and commands: [INTERFACES.md](../rootfs/INTERFACES.md).
 
 ## Updates
 An update is always the whole system.
