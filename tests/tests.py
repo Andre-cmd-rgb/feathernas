@@ -1450,6 +1450,12 @@ def late_disk(s):
     t = s.up()
     check(s.status()["state"] == "degraded", f"{s.status()}")
     check(n.wait(lambda: json.loads(n.sh(disks + "list"))["looking"] is False, 60, 3), "looks for ever")
+    # A dead disk can hold its connection longer than the 45 s after which feather-board looks for the last time, and then nothing comes
+    n.sh("while [ $(cut -d. -f1 /proc/uptime) -lt 50 ]; do sleep 1; done; cd /usr/lib/feather; cp -p looking /tmp; printf '#!/bin/sh\\n[ ! -e /tmp/quiet ]\\n' > looking; setsid ./event disks > /dev/null 2>&1 < /dev/null &", seconds=100)
+    check(n.wait(lambda: published()["looking"] is True, 60, 2), f"{published()}")
+    n.sh(": > /tmp/quiet")
+    check(n.wait(lambda: published()["looking"] is False, 60, 2), "the page says for ever that the NAS looks for disks")
+    n.sh("cp -p /tmp/looking /usr/lib/feather")
     note("Start with a mirror whose second disk is really gone", f"{t} s, emulator")
 
 

@@ -13,6 +13,16 @@ disks)
 	/usr/lib/feather/disks changed
 	/usr/lib/feather/settings save # a disk with a boot area that came late gets them as well
 	/usr/lib/feather/feather-tool smart
-	[ ! -x /usr/lib/feather/feather-ctl ] || /usr/lib/feather/feather-ctl disks scan > /dev/null
+	[ -x /usr/lib/feather/feather-ctl ] || exit 0
+	/usr/lib/feather/feather-ctl disks scan > /dev/null
+	# A dead disk can hold its connection longer than feather-board waits. If then nothing comes, nobody else would look again, and the page would go on
+	# saying "Looking for disks". Before that time feather-board looks by itself
+	[ "$(cut -d. -f1 /proc/uptime)" -ge 45 ] || exit 0
+	i=0
+	while [ $i -lt 120 ] && grep -q '"looking":true' /run/feather/disks.json; do
+		sleep 5
+		/usr/lib/feather/looking || /usr/lib/feather/feather-ctl disks scan > /dev/null
+		i=$((i + 1))
+	done
 	;;
 esac
