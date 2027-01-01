@@ -27,7 +27,7 @@ What people who use or build featherNAS notice. The newest release is at the top
   finished ones did not get into their folder.
 - **Large downloads get to the other disk.** With two separate disks, the page gave up on a file of many gigabytes while it was still being copied, and copied it
   again and again.
-- **The page waits no longer than a minute for the program of the downloads,** also if that is very slow. So they can be switched off in any case.
+- **An answer of the program of the downloads has about a minute.** So the page does not wait longer, also if that is very slow.
 - **Downloads can be switched off and on as often as you like.** After some times the page said that their program ends again and again, and waited for
   15 minutes.
 - **The NAS says so if it cannot store that the key of your VPN is gone, or a new one.** The old one would be there again after a restart.

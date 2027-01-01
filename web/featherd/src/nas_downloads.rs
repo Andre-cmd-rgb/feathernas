@@ -134,7 +134,7 @@ fn in_its_folder(t: &Json, id: &str) -> bool {
     t.get("download_dir").as_str().is_none_or(|d| d.strip_prefix("/files/") == Some(id))
 }
 
-/// All of it in this time, because everybody else waits for the lock `turn`
+/// All of it in this time
 fn whole_answer(mut s: impl Read, time: Duration) -> io::Result<Vec<u8>> {
     let (mut b, mut part, end) = (vec![], [0; 16 << 10], Instant::now() + time);
     loop {
@@ -1004,7 +1004,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// Everybody else waits meanwhile, so it has to be there in time, and no longer than any real one
+    /// It has to be there in time, and is no longer than any real one
     #[test]
     fn an_answer_has_an_end() {
         struct Slow(usize);
