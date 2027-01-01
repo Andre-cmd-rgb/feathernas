@@ -352,7 +352,7 @@ elsewhere, and not at all in a hidden tab. Without a visitor both programs only 
 | Others go first | Sending, counting and deleting run with the lowest priority for processor and disk |
 
 New files are 0664, new folders 0775. The helper never changes owner or mode of anything that exists, and never the rules of a folder.
-Known limit: folders whose path has more than 4096 bytes can be moved into the bin, but not opened, counted or deleted for good.
+Known limit: folders whose path has more than 4096 bytes can be moved into the bin and are in the list, but cannot be opened, counted or deleted for good.
 
 ## Tailscale
 The row in the Settings is only there if the system has the part for it (`can_tailscale`). `feather-ctl` does the work and writes `/run/feather/tailscale.json`,

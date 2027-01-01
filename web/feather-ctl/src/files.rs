@@ -710,7 +710,7 @@ pub trait Visitor {
     fn leave(&mut self, _top: &Dir, _path: &[u8]) -> Do<()> {
         Ok(())
     }
-    /// A folder that is not open to this program: somebody has made it by hand
+    /// A folder that is not open to this program: somebody has made it by hand, or its path is too long
     fn closed(&mut self, _path: &[u8], e: io::Error) -> Do<()> {
         Err(e.into())
     }
@@ -784,7 +784,8 @@ pub fn tour(top: &Dir, v: &mut dyn Visitor) -> Do<()> {
             }
             // Somebody else has removed it
             Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) if e.kind() == ErrorKind::PermissionDenied => v.closed(&deeper, e)?,
+            // Or its path is longer than the kernel takes, after somebody has moved a deep folder into another one
+            Err(e) if e.kind() == ErrorKind::PermissionDenied || is(&e, libc::ENAMETOOLONG) => v.closed(&deeper, e)?,
             Err(e) => return Err(e.into()),
         }
     }

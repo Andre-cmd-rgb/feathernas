@@ -463,6 +463,26 @@ fn what_was_deleted() {
     assert!(n.ask(&ask(Word::Deleted, "Nothing", "")).1.is_err());
 }
 
+/// A deep folder that was moved into another deep one, and then deleted. Its path is longer than the kernel takes
+#[test]
+fn a_very_deep_folder_among_what_was_deleted() {
+    use feather_common::kernel::Dir;
+    let n = Nas::new("deep");
+    let deep = "d".repeat(200);
+    let mut at = Dir::top(&n.at("Photos/Recycle bin")).unwrap();
+    for _ in 0..30 {
+        at.mkdir(deep.as_bytes(), 0o775).unwrap();
+        at = at.dir(deep.as_bytes()).unwrap();
+    }
+    drop(at);
+    for f in ["a", "m/a", "z/a"] {
+        n.put(&format!("Photos/Recycle bin/{f}"), "a");
+    }
+    let (v, r) = n.ask(&ask(Word::Deleted, "Photos", ""));
+    let names: BTreeSet<String> = v.iter().filter_map(|s| if let Say::Entry(e) = s { Some(String::from_utf8_lossy(&e.name).into_owned()) } else { None }).collect();
+    assert_eq!((r, names), (Ok(vec![]), ["a", "m", "z", &deep].map(String::from).into()));
+}
+
 /// The same name in other letters is a folder like any other. Beside a recycle bin, nothing new can get it
 #[test]
 fn a_folder_that_only_looks_like_the_bin() {
