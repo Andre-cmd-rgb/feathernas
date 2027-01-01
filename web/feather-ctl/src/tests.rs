@@ -1238,6 +1238,9 @@ mod with_programs {
         let t = Tree::new("keep");
         t.tool("/usr/lib/feather/settings", "exit 1");
         assert!(t.run("share|add|A", "").unwrap().contains("may be lost"));
+        // Also where there is something else to say. The key would be there again
+        let said = t.run("vpn|forget", "").unwrap();
+        assert!(said.contains("forgotten the key") && said.contains("may be lost"), "{said}");
         t.put("/run/feather/settings", "nowhere\n");
         assert_eq!(t.run("share|add|B", "").unwrap(), "");
     }

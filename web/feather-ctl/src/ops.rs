@@ -5,7 +5,7 @@ use crate::env::{failed, now, Env};
 #[cfg(target_os = "linux")]
 use crate::marks;
 use crate::{again, clock, disks, folders, job, torrents};
-use feather_common::cmd::{secret_lines, Cmd};
+use feather_common::cmd::{secret_lines, Cmd, Vpn};
 use feather_common::conf::Conf;
 use feather_common::files::TICK;
 use feather_common::json::Json;
@@ -142,8 +142,9 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         feather_common::log!("feather-ctl: {e}");
     }
     match r {
-        Ok(m) if !keep(env) && m.is_empty() => {
-            Ok(NOT_KEPT.into())
+        // What is said about the key of the VPN is no reason to keep this back: it would be there again
+        Ok(m) if !keep(env) && (m.is_empty() || matches!(cmd, Cmd::Vpn(Vpn::File | Vpn::Forget))) => {
+            Ok(if m.is_empty() { NOT_KEPT.into() } else { format!("{m} {}", NOT_KEPT.trim_start_matches("Done. ")) })
         }
         r => r,
     }
