@@ -25,6 +25,8 @@ What people who use or build featherNAS notice. The newest release is at the top
   "ready", and the others were deleted. Now all of them come, in a folder that is called by the number of the torrent.
 - **One download no longer stops the page for all others.** If a tracker answered with letters of another country, all downloads were shown as waiting, and
   finished ones did not get into their folder.
+- **Large downloads get to the other disk.** With two separate disks, the page gave up on a file of many gigabytes while it was still being copied, and copied it
+  again and again.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.

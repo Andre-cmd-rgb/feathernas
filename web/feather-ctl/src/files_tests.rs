@@ -1825,6 +1825,20 @@ fn deleted_by_half() {
     }
 }
 
+/// A large film goes to the other disk. Whoever asks hears in time that it goes on, or nobody would know how it has ended
+#[test]
+fn news_from_a_large_copy() {
+    let n = album("large", true);
+    let dir = n.at(&format!(".feather/torrents/open/files/{ALBUM}"));
+    fs::remove_dir_all(dir.join("Album")).unwrap();
+    // Nothing but a hole, which is copied as zeros
+    let film = fs::File::create(dir.join("film.mkv")).unwrap();
+    film.set_len(40 << 20).unwrap();
+    film.set_permissions(fs::Permissions::from_mode(0o666)).unwrap();
+    let (news, r) = n.ask(&Ask { flag: step::MAKE, number: 0, names: vec![ALBUM.into()], ..ask(Word::Place, "Photos", "In") });
+    assert_eq!((news.len(), r.is_ok()), (3, true), "one for each 16 MB");
+}
+
 /// What a hand-over has left behind when it broke off can be opened by everybody. What they put in there is not ours
 #[test]
 fn a_hidden_rest_takes_nothing_with_it() {

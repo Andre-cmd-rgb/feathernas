@@ -39,7 +39,7 @@ const MAX_THREADS: usize = 16;
 const STACK: usize = 128 * 1024;
 /// How long the other side may be silent. Also what a zip waits for a slow browser
 const SILENT: Duration = Duration::from_secs(90);
-const NEWS: Duration = Duration::from_millis(200);
+const NEWS: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 200 });
 const PORTION: usize = 32 * 1024;
 /// Folders up to this size, some 4000 names, are searched for names that only differ in case, as in the kernel
 const SEARCH: u64 = 128 * 1024;
@@ -1523,30 +1523,36 @@ struct Placer<'a> {
     copy: bool,
 }
 
+/// So much of a file is copied in one go
+const STEP: u64 = 16 << 20;
+
 impl Placer<'_> {
-    fn file(&mut self, from: &Dir, name: &[u8], to: &Dir, new: &[u8]) -> io::Result<()> {
+    fn file(&mut self, from: &Dir, name: &[u8], to: &Dir, new: &[u8]) -> Do<()> {
         // From here on it is this open file, whatever gets its name
         let mut old = from.file(name)?;
         let s = stat_open(&old)?;
         if !s.is_file() {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            return Err(io::Error::from_raw_os_error(libc::EINVAL).into());
         }
         // Only what nobody can write to any more is given on as it is. A copy is the slower way, and always right
         let finished = s.uid == kernel::my_uid() && s.mode & 0o002 == 0 && !kernel::is_written(&old).unwrap_or(true);
         if !self.copy {
             if finished {
-                return to.name(&old, new);
+                return Ok(to.name(&old, new)?);
             }
             if space(to)?.1 < s.size {
-                return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+                return Err(io::Error::from_raw_os_error(libc::ENOSPC).into());
             }
         }
         let f = to.unnamed(NEW_FILE)?;
         kernel::reads_on(&old);
-        io::copy(&mut old, &mut &f)?;
+        // A large file takes longer than the page waits without a word
+        while io::copy(&mut io::Read::take(&mut old, STEP), &mut &f)? > 0 {
+            tell(self.t, &mut self.news, self.sum)?;
+        }
         kernel::set_time(&f, s.time)?;
         f.sync_all()?;
-        to.name(&f, new)
+        Ok(to.name(&f, new)?)
     }
 
     fn all(&mut self, from: &Dir, to: &Dir, depth: usize) -> Do<()> {
@@ -1820,7 +1826,7 @@ fn place(env: &Env, root: &Dir, a: &Ask, t: &mut Talk) -> Do<Vec<u8>> {
         into.mkdir(&part, NEW_FOLDER)?;
         into.dir(&part).map_err(Fail::from).and_then(|d| p.all(&from.dir(&name)?, &d, 0))
     } else if s.is_file() {
-        p.file(&from, &name, &into, &part).map_err(Fail::from)
+        p.file(&from, &name, &into, &part)
     } else {
         Err(DAMAGED.into())
     };
