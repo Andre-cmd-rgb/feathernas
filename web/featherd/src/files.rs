@@ -79,7 +79,7 @@ const MAX_LEFT: usize = 20;
 const STILL_HERE: Duration = Duration::from_secs(300);
 /// Counting stops here. More than this many seconds nobody waits for a number
 const COUNT_FOR: Duration = Duration::from_secs(60);
-/// So long a place for looking at something is waited for
+/// So long a place in line is waited for
 const WAIT_FOR: Duration = Duration::from_secs(3);
 /// How often there is news about work that takes longer
 const NEWS: Duration = Duration::from_millis(250);
@@ -349,8 +349,9 @@ impl Turns {
         Some(Turn(self.taken.clone(), ip))
     }
 
-    /// A video player that jumps cuts its connection and asks for another part at once. We see the cut a moment later
-    /// than the question, so "busy" would be wrong
+    /// Nobody hears "busy" because of a place that is about to be free. A video player that jumps cuts its connection and asks for another
+    /// part at once, and we see the cut a moment later than the question. And the thread of a download lets everything else go first, so
+    /// it can take a while until it runs once more after the last byte, when the browser has long been asking for the next file
     fn wait(&self, ip: IpAddr) -> Option<Turn> {
         let start = Instant::now();
         loop {
@@ -624,7 +625,7 @@ impl App {
     fn files_do(&self, me: &str, ip: IpAddr, a: Asked) -> Res<Response> {
         let turns = if a.at.is_stick() { &self.kept.sticks } else { &self.kept.working };
         let job = |w| {
-            let turn = turns.take(ip).ok_or(BUSY)?;
+            let turn = turns.wait(ip).ok_or(BUSY)?;
             Ok(Response { job: Some(Box::new(Job(w, turn))), ..Response::json(200, String::new()) })
         };
         let ok = || yes(obj! { "ok": Json::Bool(true) });
@@ -711,7 +712,7 @@ impl App {
                 self.can(me, &a.at, Level::Read)?;
                 // The page can say this. A browser would only say that the file is not there
                 if !a.at.is_stick() {
-                    self.kept.sending.take(ip).ok_or(BUSY)?;
+                    self.kept.sending.wait(ip).ok_or(BUSY)?;
                 }
                 let id = new_id()?;
                 keep(&self.kept.tickets, Ticket { id: id.clone(), at: a.at, names: a.names, kind: None });
@@ -754,7 +755,7 @@ impl App {
         let turn = match t.kind {
             _ if t.at.is_stick() => self.kept.sticks.wait(ip),
             Some(_) => self.kept.looking.wait(ip),
-            None => self.kept.sending.take(ip),
+            None => self.kept.sending.wait(ip),
         };
         let Some(turn) = turn else {
             return Response { headers: "Retry-After: 30\r\n".into(), ..Response::text(503, format!("{BUSY}\n")) };
@@ -820,7 +821,7 @@ impl App {
             }
         }
         let Some(at) = at.filter(|a| !a.path.is_empty()) else { return no(400, OLD_PAGE) };
-        let Some(_turn) = self.kept.sending.take(ip) else { return no(503, BUSY) };
+        let Some(_turn) = self.kept.sending.wait(ip) else { return no(503, BUSY) };
         let into = Spot { share: at.share.clone(), path: at.path[..at.path.len() - 1].to_vec() };
         let _slow = StepBack::new();
         let mut go = || -> Res<Done> {
@@ -1417,6 +1418,32 @@ mod tests {
         assert_eq!((status(&film), status(&load)), (200, 200));
         assert_eq!((status(&photos[0]), status(&photos[40 - MAX_KEPT]), status(&photos[39])), (404, 200, 200));
         assert_eq!(lock(&app.kept.tickets).len(), MAX_KEPT + 2);
+    }
+
+    /// A download gives its place back a moment after its last byte. Nobody hears "busy" in between
+    #[test]
+    fn a_place_that_is_about_to_be_free() {
+        let app = demo();
+        let id = ticket(&app, "robin", "do=get&path=Films&name=beach.mp4").unwrap();
+        let soon = |turns: &Turns, ask: &dyn Fn() -> u16| {
+            let mut taken: Vec<Turn> = std::iter::from_fn(|| turns.take(HERE)).collect();
+            let last = taken.pop();
+            std::thread::scope(|s| {
+                s.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(120));
+                    drop(last);
+                });
+                ask()
+            })
+        };
+        let files = |body: &str| app.files("robin", HERE, body.as_bytes()).status;
+        let got = [
+            soon(&app.kept.sending, &|| files("do=get&path=Films&name=beach.mp4")),
+            soon(&app.kept.sending, &|| app.download("robin", HERE, &id, &part(None)).status),
+            soon(&app.kept.working, &|| files("do=list&path=Films")),
+            soon(&app.kept.sticks, &|| files("do=list&path=:usb-sdc1-3")),
+        ];
+        assert_eq!(got, [200; 4]);
     }
 
     /// Looking has places of its own, and waits for the one that a player is about to give back

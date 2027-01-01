@@ -222,9 +222,9 @@ by the ending of its name: pictures, videos, and `text/plain` for every text. Ne
 `Range` (one range, else the whole file) and `If-Range` with `206` or `416`. `404` with a sentence as text: the file or the
 ID is gone. An ID works until there are 16 newer ones of the same sort (download, picture, video, text), so a broken download can go on, and a
 hundred pictures later the film in another tab still plays.
-What somebody looks at has places of its own: ten, four of them for one device. If they are taken, the request waits for up to 3 s, because a
-player that jumps in a film cuts its old connection at the same moment. After that, and for a download at once, the answer is `503`.
-A download has six places, four of them for one device. If they are taken, `get` already says so, because the page can show that and a browser cannot.
+What somebody looks at has places of its own: ten, four of them for one device. A download has six, four of them for one device. If they are taken,
+every request waits for up to 3 s: a player that jumps in a film cuts its old connection at the same moment, and a download gives its place back a
+moment after its last byte. Only then the answer is `503`, and for a download `get` already says so, because the page can show that and a browser cannot.
 A file that gets shorter while it is sent ends the connection: the browser reports a failed download, never a wrong file. So does one that somebody
 writes to meanwhile, if it is downloaded alone.
 
