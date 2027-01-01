@@ -1160,7 +1160,7 @@ list() {
 		[ "$state" != unknown ] || files=true # maybe
 		other=false # not the data area of the settings in use, which could not be started. The page offers to open it if that one is gone
 		[ "$state:$files" != feather:true ] || [ "$*" = "$uuid" ] || [ "$*" = "$uuid2" ] || other=true
-		out="$out$sep{$(known "$d" identity),\"state\":\"$state\",\"detail\":\"$*\",\"files\":$files,\"other\":$other,\"failed\":${t:-0},\"keep\":$keep}"
+		out="$out$sep{$(known "$d" identity),\"state\":\"$state\",\"detail\":\"$*\",\"files\":$files,\"failed\":${t:-0},\"keep\":$keep,\"other\":$other}"
 		sep=,
 	done
 	modes=''
