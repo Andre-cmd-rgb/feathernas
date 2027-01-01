@@ -36,6 +36,8 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **A new disk can start the NAS alone, also if the old one has a bad spot.** One sector that could not be read, even an unused one behind
   the system, was enough to leave the new disk without a system, and only the log said so. Now it gets everything that can be read. If that is not
   enough to start, the page says it, and the NAS tries again at each start.
+- **A new disk stays in the mirror also if the other one is slow.** If that one needed very long when the new one was put in, the next restart could leave the new
+  one out, although everything was on it, and the page asked for another new disk.
 - **The way back to QNAP's system stays when disks are replaced,** once featherNAS is in the flash memory. A new disk now gets the saved flash memory from the
   other one. Until now it was gone after the second new disk.
 - **The way back never writes the flash memory of another NAS.** A disk from another NAS can bring the saved one of that NAS. `flash-ctl install` says so
