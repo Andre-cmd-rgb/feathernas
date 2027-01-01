@@ -76,7 +76,7 @@ What the supervisor gives to it (`World` in `web/feather-ctl/src/tailscale/mod.r
 - `GOGC` stays at its usual 100. With 50, memory was the same, because so little is in use, and the processor of the NAS would only have more to do.
 - 128 MB of memory that it can write to (`RLIMIT_DATA`). After the start it has asked for 48 MB, most of which it never touches. Not a limit of addresses: Go reserves
   hundreds of MB of them and uses a small part.
-- 64 threads and 256 open files. It had at most 8 and 18. Each call that takes long gets a thread of its own, each connection a file.
+- 64 threads and 256 open files. It had at most 9 and 18. Each call that takes long gets a thread of its own, each connection a file.
 - Priority 10, so that copies at home go first.
 
 ## Tests

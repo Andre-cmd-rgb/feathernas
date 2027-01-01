@@ -73,6 +73,7 @@ class Program:
     """One run of the program. `store`: what to answer when it wants to store its state"""
 
     def __init__(self, t, state, server=None, name="nas", flags="0x5001"):
+        self.ended = False
         self.t, self.state, self.store, self.stores, self.says, self.beats, self.outs = t, dict(state), "ok", 0, [], [], []
         mine, its = socket.socketpair()
         self.sock, self.lock = mine, threading.Lock()
@@ -119,6 +120,9 @@ class Program:
                     self.outs.append(o)
         except (ConnectionError, ValueError):
             pass
+        except subprocess.CalledProcessError:  # the interface goes with the program
+            if not self.ended:
+                raise
 
     def answer(self, o):
         kind = self.store
@@ -155,6 +159,7 @@ class Program:
 
     def end(self):
         """As the supervisor does it: closes the line. The program has to go by itself"""
+        self.ended = True
         if self.p.poll() is None:
             self.sock.shutdown(socket.SHUT_RDWR)
             self.sock.close()
