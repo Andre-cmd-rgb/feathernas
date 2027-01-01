@@ -50,8 +50,9 @@ get)
 	url=${url:-$(cat /etc/feather-update.url)}
 	[ -n "$url" ] || fail "This version does not know where to load it from."
 	work
-	# Whoever sits between us and the server talks to this program, so it has no rights. One byte more than the largest part
-	chpst -u feather-net timeout 900 wget -q -T 60 -O - "${url%/*}/feathernas-$name.part" 2> /dev/null | head -c $((most + 1)) > file
+	# Whoever sits between us and the server talks to this program, so it has no rights. One byte more than the largest part. And without the
+	# lock (9): for https, wget has a helper that stays as long as the connection is open, and the next one would wait for it, maybe for ever
+	chpst -u feather-net timeout 900 wget -q -T 60 -O - "${url%/*}/feathernas-$name.part" 2> /dev/null 9>&- | head -c $((most + 1)) > file
 	[ -s file ] || fail "It could not be loaded. Is the NAS connected to the internet?"
 	keep file ;;
 put)

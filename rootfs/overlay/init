@@ -9,6 +9,7 @@ mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
 # 64 MB: an update is downloaded, checked and stored here, with room for the largest one
 mount -t tmpfs -o mode=755,nosuid,nodev,size=64M run /run
 mount -o remount,nosuid / # nothing here needs a program that becomes root
+rm -rf /etc/network # nobody needs it. Buildroot makes it after post-build.sh, and open for every account
 mkdir -p /run/feather/alerts
 
 # Fan first. The board controller also has a watchdog of its own that would cut the power

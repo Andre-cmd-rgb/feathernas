@@ -57,7 +57,7 @@ rm -f usr/bin/pcre2* usr/bin/gdbus* usr/bin/gio* usr/bin/gi-* usr/bin/glib-* usr
 rm -f etc/ksmbd/ksmbd.conf etc/ksmbd/ksmbd.conf.example
 rm -rf usr/share/glib-2.0 usr/share/gdb usr/share/nftables usr/share/et usr/share/ss usr/share/bash-completion \
 	usr/lib/libnl usr/lib/gio usr/lib/glib-2.0 usr/libexec/gio-launch-desktop usr/share/locale usr/share/udhcpc \
-	etc/libnl etc/nftables etc/mdns.d/http.service.example etc/network etc/init.d/S* usr/lib/modules media opt mnt \
+	etc/libnl etc/nftables etc/mdns.d/http.service.example etc/init.d/S* usr/lib/modules media opt mnt \
 	etc/dropbear etc/mke2fs.conf.d
 ln -sf ../run/feather/resolv.conf etc/resolv.conf # not in /tmp, where every account may write
 mkdir -p etc/dropbear etc/feather srv/data srv/data2 run tmp var root/.ssh

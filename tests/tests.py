@@ -1487,6 +1487,8 @@ def setup(s):
     # The test put settings without a mark on the disks, like version .4. Now they have the mark of this NAS
     check([d.settings()[-1][1] for d in (s.a, s.b)] == [mark()] * 2, f"marks: {[(b[0], b[1]) for d in (s.a, s.b) for b in d.settings()]}")
     check(re.search(r"^rootfs / \S+ \S*nosuid", n.sh("cat /proc/mounts"), re.M), "programs can still become root: " + n.sh("grep ' / ' /proc/mounts"))
+    # /tmp has a limit. Anywhere else, every account could fill the memory of the whole system
+    check((got := n.sh("find / -xdev -type d -perm -002").split()) in ([], ["/tmp"]), f"every account may write in {got}")
     check(n.sh("cat /proc/sys/kernel/randomize_va_space") == "2", "address randomization")
     check(n.sh("readlink -f /etc/resolv.conf; ls /tmp | grep -c resolv || true") == "/run/feather/resolv.conf\n0", "resolv.conf: " + n.sh("ls -l /etc/resolv.conf"))
     check(n.sh("/usr/lib/feather/boot-ctl state").startswith("default=a next=a trial=0"), "boot state")
@@ -3682,6 +3684,12 @@ def update_server(s):
         n.ssh("/usr/lib/feather/update install")
         check(n.code == 1 and "No published version was found" in n.err, f"install, an open connection: {n.code} {n.err}")
     check(time.monotonic() - begin < 60 * emu.SLOW, f"check and two times install, an open connection: {time.monotonic() - begin:.0f} s")
+    # The parts come from the same place
+    begin = time.monotonic()
+    for _ in range(2):
+        n.ssh("/usr/lib/feather/part get torrents")
+        check(n.code == 1 and "could not be loaded" in n.err, f"part, an open connection: {n.code} {n.err}")
+    check(time.monotonic() - begin < 40 * emu.SLOW, f"two times part, an open connection: {time.monotonic() - begin:.0f} s")
     over.set()
     server("page")
     # A restart remembers it. It is stored when it turns, but not twice within a day
