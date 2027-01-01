@@ -1825,6 +1825,29 @@ fn deleted_by_half() {
     }
 }
 
+/// Whatever Transmission takes gets all the way into the folder, also with as many folders in each other as the patch for it allows
+#[test]
+fn the_deepest_download() {
+    let patch = "../../parts/torrents/patches/transmission-feather/0006-not-too-many-folders-in-each-other.patch";
+    let patch = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(patch)).unwrap();
+    let most = patch.lines().filter(|l| l.starts_with('+')).find_map(|l| l.split("'/') > ").nth(1)?.trim_end_matches(')').parse().ok()).unwrap();
+    let n = album("deep", false);
+    let file = format!("Album/{}3.mp3", "a/".repeat(most));
+    n.put(&format!(".feather/torrents/open/files/{ALBUM}/{file}"), "deep");
+    on_the_list(&n, r#""stage":"loading""#);
+    let me = fs::metadata(&n.0.root).unwrap();
+    for f in ["passwd", "group"] {
+        fs::write(n.0.root.join("etc").join(f), format!("feather-files:x:{}:{}::/:/bin/false\n", if f == "group" { me.gid() } else { me.uid() }, me.gid())).unwrap();
+    }
+    crate::torrents::begin(&n.0).unwrap();
+    crate::torrents::run(&n.0, &feather_common::torrents::Do::Take { id: ALBUM.into() }).unwrap();
+    let list = n.text(".feather/torrents/open/list");
+    assert!(list.contains("\"taken\""), "{most} folders: {list}");
+    let what = album_step(&n, step::MAKE, 0);
+    album_step(&n, step::NAME, what);
+    assert_eq!((n.text(&format!("Photos/In/{file}")).as_str(), album_step(&n, step::CHECK, what)), ("deep", 1));
+}
+
 /// A large film goes to the other disk. Whoever asks hears in time that it goes on, or nobody would know how it has ended
 #[test]
 fn news_from_a_large_copy() {

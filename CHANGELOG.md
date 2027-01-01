@@ -31,6 +31,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **Downloads can be switched off and on as often as you like.** After some times the page said that their program ends again and again, and waited for
   15 minutes.
 - **The NAS says so if it cannot store that the key of your VPN is gone, or a new one.** The old one would be there again after a restart.
+- **A torrent with more than 50 folders in each other is refused at once.** It was loaded, never got into your folder, and kept the disks busy for ever.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.
