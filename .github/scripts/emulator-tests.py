@@ -187,6 +187,7 @@ TESTS = {
     "downloads_full": (593, "parts torrents files web network shares disks"),
     "downloads_disk": (640, "parts torrents files web network shares disks watch"),
     "downloads_many": (630, "parts torrents files web network shares"),
+    "tailscale": (600, "parts tailscale web network shares settings disks"),
     "update_between": (180, "boot settings update shares"),
     "flash_copies": (862, "boot settings update start web", 3),
     "flash_cuts": (649, "boot settings update start"),

@@ -3758,16 +3758,21 @@ def update_server(s):
     n.is_mirror = True
 
 
-def torrents_part(s, version, key="sign.key"):
-    """The part "torrents", signed with a key of the tests. A NAS takes none that is older than its own system"""
-    path = os.path.join(s.work, f"torrents-{version}.part")
+def signed_part(s, name, version, key="sign.key"):
+    """This part as a release has it, signed with a key of the tests. A NAS takes none that is older than its own system"""
+    path = os.path.join(s.work, f"{name}-{version}.part")
     key = os.path.join(s.work, key)
     if not os.path.exists(key):
         pub = subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", "--new-key", key], capture_output=True, text=True, check=True).stdout.strip()
         open(key + ".pub", "w").write(pub)
     env = dict(os.environ, FEATHER_SIGNING_KEY=open(key).read())
-    subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", "--part", open(f"{HERE}/../parts/torrents/kind").read().strip(), version, os.environ["TORRENTS_IMAGE"], path], env=env, check=True, capture_output=True)
+    kind = open(f"{HERE}/../parts/{name}/kind").read().strip()
+    subprocess.run(["bash", f"{HERE}/../rootfs/sign.sh", "--part", kind, version, os.environ[f"{name.upper()}_IMAGE"], path], env=env, check=True, capture_output=True)
     return open(path, "rb").read()
+
+
+def torrents_part(s, version, key="sign.key"):
+    return signed_part(s, "torrents", version, key)
 
 
 class Loads:
@@ -4460,6 +4465,188 @@ def downloads_many(s):
     w.start()
     w.until(lambda: w.view()["state"] == "on" and len(w.view()["list"]) == 200, 300, "after a restart")
     w.end()
+
+
+class Tailnet:
+    """A made-up tailnet on this computer: a server, a relay, and the device "phone", from which somebody comes to the NAS. See parts/tailscale/README.md"""
+    def __init__(self, s):
+        program = os.path.join(os.path.dirname(os.environ["TAILSCALE_IMAGE"]), "tailscale-world")
+        os.chmod(program, 0o755)  # what comes from another job of GitHub has lost it
+        self.p = subprocess.Popen([program, "-listen", "127.0.0.1", "-nas", "10.0.2.2"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ, TMPDIR=s.work))
+        j = json.loads(self.p.stdout.readline())
+        self.server, self.api = j["server"], j["api"]
+
+    def ask(self, what, **o):
+        q = urllib.request.Request(f"{self.api}/{what}", json.dumps(o).encode(), {"Content-Type": "application/json"})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(q, timeout=90) as r:
+            return json.load(r)
+
+    def end(self):
+        self.p.stdin.close()
+        self.p.wait(30)
+
+
+@test("Tailscale: from the switch on the page to a folder that is opened from outside, with a tailnet of our own")
+def tailscale(s):
+    if not os.environ.get("TAILSCALE_IMAGE"):
+        note("Tailscale", "SKIPPED, no part (TAILSCALE_IMAGE)")
+        return
+    import http.server
+    n, net, offer = s.mirror(), Tailnet(s), {}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            d = offer.get(self.path)
+            self.send_response(200 if d else 404)
+            self.send_header("Content-Length", str(len(d or b"")))
+            self.end_headers()
+            self.wfile.write(d or b"")
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    n.sh(f"echo 'url = http://10.0.2.2:{srv.server_port}/feathernas.img' > /etc/feather/update.conf; {KEEP}")
+    n.reboot()
+    s.again([s.a, s.b], neighbour=False, host=True)
+    n.is_mirror = False  # the others want one of their own afterwards
+    b = Browser(n)
+    code = re.search(r"[a-z2-9]{4}(-?[a-z2-9]{4}){3}", n.sh(CTL + "admin code")).group(0)
+    c, j = b.ask("/api/claim", [("name", "nas"), ("password", PW), ("code", code)])
+    check(c == 200, f"login: {c} {j}")
+    b.do("setup", "finish")
+    view = lambda: b.ask("/api/live")[1]["tailscale"]
+
+    how = lambda: n.ssh("cat /run/feather/tailscale.json; dmesg | grep -v Pubkey | tail -60; ps | grep -i tailscale; ls -laR /run/feather/part | head -30; nft list table ip tailscale; "
+                        "netstat -tn; cat /proc/net/dev; free")
+
+    def until(state, seconds, why, more=lambda j: True):
+        end = n.wait(lambda: (lambda j: j["state"] == state and more(j) and j)(view()), seconds, 2)
+        check(end, f"{why}: {view()} {how()}")
+        return end
+
+    def reached(why):
+        """The first packets need their time: both sides have to find the relay, and agree on keys"""
+        check(n.wait(lambda: net.ask("try", name=name, proto="tcp", port=445)["result"] == "open", 120, 2), f"{why}: {view()} {net.ask('path', name=name)} {how()}")
+
+    def stays():
+        """Its service starts it again, so nobody would notice"""
+        log = n.sh("dmesg | grep -i tailscale || true")
+        check("The program for Tailscale" not in log and "panic" not in log, f"the program has ended by itself: {log}")
+    gone = lambda: n.sh("ls -d /sys/class/net/tailscale0 /run/feather/part/tailscale/VERSION 2> /dev/null; nft list tables | grep tailscale; pidof tailscale; true")
+    tun = n.sh("ls /dev/net/tun; grep -c ' tun$' /proc/misc; true").split()
+    check(tun == ["/dev/net/tun", "1"], f"the kernel has no TUN device: {tun}")
+
+    # Off, as on a new NAS: nothing of it is there, and nothing has been loaded
+    check((view()["on"], view()["says"]) == (False, "Off") and not gone(), f"before: {view()} {gone()}")
+    # With the free pages that the kernel keeps for its next work. They are in no line of meminfo
+    free = lambda: int(n.sh("sync; echo 3 > /proc/sys/vm/drop_caches; sleep 2; awk '/^MemAvailable/ { m += $2 } $1 == \"count:\" { m += 4 * $2 } END { print m }' /proc/meminfo /proc/zoneinfo"))
+    # The page does not choose the server. With root one can
+    check(not b.ask("/api/do", [("a", x) for x in ("tailscale", "server", net.server)])[1]["ok"], "the page can choose the server")
+    n.sh(CTL + f"tailscale server {net.server}")
+    # Signed by somebody else, then an old one, then the real one. It tries again by itself
+    offer["/feathernas-tailscale.part"] = signed_part(s, "tailscale", "2098.01.01")
+    n.sh(f"echo {'0' * 64} > /etc/feather-update.pub")
+    b.do("tailscale", "on")
+    until("failed", 120, "a part with a wrong signature", lambda j: "not from featherNAS" in j["text"])
+    n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub")
+    offer["/feathernas-tailscale.part"] = signed_part(s, "tailscale", "2026.01.01")
+    b.do("tailscale", "on")
+    until("failed", 120, "an old part", lambda j: "older than this system" in j["text"])
+    offer["/feathernas-tailscale.part"] = signed_part(s, "tailscale", "2098.01.01")
+    # Everything of this tailnet is at home, where the program may speak with nobody but the server. On the internet nothing is in the way of the relay
+    relay = lambda: n.sh("for i in $(seq 100); do nft insert rule ip tailscale program ip daddr 10.0.2.2 accept 2> /dev/null && exit; sleep 1; done; exit 1", seconds=150)
+    t0 = time.time()
+    b.do("tailscale", "on")
+    relay()
+    j = until("login", 240, "a link to sign in", lambda j: j["url"])
+    note("Tailscale: from the switch to the link", f"{time.time() - t0:.0f} s, emulator")
+    check(j["url"].startswith(net.server + "/"), f"the link leads to {j['url']}")
+    check(net.ask("open", url=j["url"])["ok"], "nobody can sign in")
+    j = until("connected", 120, "after signing in", lambda j: j["online"])
+    name, address = j["name"].split(".")[0], j["address"]
+    check(j["says"] == "Connected" and not j["url"] and not j["worry"] and address.startswith("100."), f"connected: {j}")
+    check(n.sh("hostname").lower() == name, f"its name there is {j['name']}")
+
+    # What the program may do: nothing
+    out = n.sh("p=$(pidof tailscale); grep -E '^(Uid|Gid|Groups|CapEff|CapPrm|NoNewPrivs|Seccomp|VmRSS|Threads)' /proc/$p/status; readlink /proc/$p/root; cat /proc/$p/oom_score_adj; cut -d' ' -f19 /proc/$p/stat")
+    for want in ("Uid:\t905\t905\t905\t905", "Gid:\t905\t905\t905\t905", "CapEff:\t0000000000000000", "CapPrm:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2", "/run/feather/part/tailscale/world", "\n700\n10"):
+        check(want in out, f"{want!r} is missing: {out}")
+    note("Tailscale: memory of its program", re.search(r"VmRSS:\s*(.*)", out).group(1))
+
+    # From outside only these three ports, and no others
+    reached("nobody gets in")
+    want = {"22": "open", "80": "open", "445": "open", "53": "silent", "111": "silent", "5353": "silent", "8080": "silent"}
+    seen = {p: net.ask("try", name=name, proto="tcp", port=int(p))["result"] for p in want}
+    check(seen == want, f"ports: {seen}")
+
+    # The folders from outside: what goes in comes out again, and the file server takes it for the same person
+    far = {p: net.ask("forward", name=name, port=p)["port"] for p in (80, 445)}
+    what = rnd_file(os.path.join(n.work, "far.bin"), 3 << 20, 905)
+
+    def smb(commands, user="nas%" + PW):  # with more than 20 s for each answer, see Copy in emu.py
+        r = subprocess.run(["smbclient", "//127.0.0.1/Files", "-p", str(far[445]), "-U", user, "-m", "SMB3", "--client-protection=sign", "-t", "300", "-c", commands],
+                           cwd=n.work, capture_output=True, text=True, timeout=600 * emu.SLOW)
+        return r.returncode, r.stdout + r.stderr
+    code, out = smb("put far.bin; get far.bin back.bin; ls")
+    check(code == 0 and sha(os.path.join(n.work, "back.bin")) == what, f"a file through the tailnet: {out}")
+    code, out = smb("ls", "nas%wrong")
+    check(code != 0 and "LOGON_FAILURE" in out, f"a wrong password from outside: {out}")
+    check(n.sh("sha256sum /srv/data/Files/far.bin").split()[0] == what, "on the disk it is another file")
+    n.smb("del far.bin")
+
+    # The page from outside, by its address and its name there. Any other name is refused: a page of a stranger could have it
+    def page(host, path="/api/hello"):
+        c = http.client.HTTPConnection("127.0.0.1", far[80], timeout=120)
+        c.request("GET", path, headers={"Host": host})
+        r = c.getresponse()
+        return r.status, r.read()
+    for host in (address, j["name"], name):
+        code, text = page(host)
+        check(code == 200 and json.loads(text)["phase"] == "ready" and "10.0.2" not in text.decode(), f"the page as {host}: {code} {text[:300]}")
+    code, text = page("evil.example")
+    check(code != 200 and b"phase" not in text, f"the page under a strange name: {code} {text[:200]}")
+    check(page(address, "/api/live")[0] == 401, "the numbers of the NAS without a login")
+
+    stays()
+
+    # The plug is pulled. Nobody has to sign in again, and everything of it is as before. The part lies on the disks
+    offer.clear()
+    n.sh("sync")
+    n.kill()
+    s.again([s.a, s.b], neighbour=False, host=True)
+    n.sh(f"echo {open(os.path.join(s.work, 'sign.key.pub')).read()} > /etc/feather-update.pub")  # after a start it knows only the real one
+    b = Browser(n)
+    c, k = b.ask("/api/login", [("name", "nas"), ("password", PW)])
+    check(c == 200, f"login after a start: {c} {k}")
+    b.do("tailscale", "on")  # "Try again", or it waits longer and longer for a part that it can take
+    relay()
+    k = until("connected", 300, "after a power cut", lambda j: j["online"])
+    check((k["address"], k["name"]) == (address, j["name"]), f"after a power cut it is another device: {k}, before {j}")
+    reached("nobody gets in after a power cut")
+    alerts = n.sh("ls /run/feather/alerts")
+    check("tailscale" not in alerts, f"alerts: {alerts}")
+
+    # Off and on again is no new sign-in either. Out is
+    b.do("tailscale", "off")
+    check(n.wait(lambda: view()["says"] == "Off" and not gone(), 30), f"after switching it off: {view()} {gone()}")
+    off = free()
+    b.do("tailscale", "on")
+    relay()
+    check(until("connected", 300, "on again", lambda j: j["online"])["address"] == address, "on again with another address")
+    reached("nobody gets in after off and on")
+    b.do("tailscale", "out")
+    check(n.wait(lambda: view()["says"] == "Off" and not gone(), 60), f"after signing out: {view()} {gone()}")
+    again = free()
+    note("Tailscale: memory that is free after it was off once, and twice", f"{off >> 10} MB, {again >> 10} MB")
+    check(again > off - (8 << 10), f"it does not give its memory back: {off} kB, then {again} kB")
+    left = [x["state"] for x in net.ask("nodes")["nodes"] if x["name"].startswith(name)]
+    check(left == ["out"], f"the server still knows it as {left}")
+    stays()
+    log = n.sh("dmesg | grep -i 'tailscale' || true")
+    check(address not in log and "10.0.2.2" not in log and j["name"] not in log, f"private things in the log: {log}")
+    srv.shutdown()
+    net.end()
 
 
 # --- docs/install.md from step 10 on, the way a person goes: the page, the button, the plug ---
