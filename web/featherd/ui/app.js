@@ -52,7 +52,7 @@ const LINES = {
   down: 'M4.5 7.5l5.5 5.5 5.5-5.5',
   check: 'M4 10.5l4 4 8-9',
   copy: 'M7.5 7.5h9v9h-9zM12.5 7.5v-4h-9v9h4',
-  link: 'M8.5 11.5a3 3 0 0 0 4.2 0l2.6-2.600a3 3 0 0 0-4.200-4.200L10 5.800M11.500 8.500a3 3 0 0 0-4.200 0l-2.600 2.600a3 3 0 0 0 4.200 4.200L10 14.200',
+  link: 'M8.5 11.5a3 3 0 0 0 4.2 0l2.6-2.6a3 3 0 0 0-4.2-4.2L10 5.8M11.5 8.5a3 3 0 0 0-4.2 0l-2.6 2.6a3 3 0 0 0 4.2 4.2L10 14.2',
   downloads: 'M10 3v9.5M6 8.8l4 4 4-4M3.5 14v1.5A1.5 1.5 0 0 0 5 17h10a1.5 1.5 0 0 0 1.5-1.5V14',
   find: 'M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM13.3 13.3L17 17',
   shield: 'M10 2.8l6 2.2v4.5c0 3.7-2.5 6.3-6 7.7-3.5-1.4-6-4-6-7.7V5zM7.3 10l2 2 3.5-3.8',
@@ -60,22 +60,22 @@ const LINES = {
   both: 'M6.5 8L10 4.5 13.5 8M6.5 12l3.5 3.5 3.5-3.5',
   key: 'M12.5 11a4 4 0 1 0-3.8-2.8L3.5 13.4v3.1h3v-2h2v-2l1.2-1.2a4 4 0 0 0 2.8-.3zM13.5 6.5h.01',
   leave: 'M8 3.5H5A1.5 1.5 0 0 0 3.5 5v10A1.5 1.5 0 0 0 5 16.5h3M13 13.5l3.5-3.5L13 6.5M16.5 10H8',
-  colours: 'M10 3.5a6.5 6.5 0 0 0 0 13c1.5 0 1.5-1.2 1-2-.6-1 .2-2 1.3-2H14c1.5 0 2.5-1 2.5-2.5 0-3.7-3-6.5-6.500-6.500zM7 8.500h.01M10 6.500h.01M13 8.500h.01',
-  tag: 'M3.500 4.500a1 1 0 0 1 1-1h5.200l7 7-6.200 6.200-7-7zM7 7h.01',
-  globe: 'M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM3 10h14M10 3c2 2 2.800 4.500 2.800 7S12 15 10 17c-2-2-2.800-4.500-2.800-7S8 5 10 3z',
-  newer: 'M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM10 13.500V7M7.200 9.500L10 6.700l2.800 2.800',
-  before: 'M4.200 11.500A6 6 0 1 0 5.500 6L3.500 8M3.500 4v4h4M10 7v3.300l2.300 1.300',
-  power: 'M10 3v6.500M6.200 5.600a6 6 0 1 0 7.600 0',
-  nas: 'M5 3.500h10a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM8 3.500v13M12 3.500v13',
-  plus: 'M10 4.500v11M4.500 10h11',
-  send: 'M10 16V4.500M5.500 9L10 4.500 14.500 9',
-  Video: 'M4.500 4h11A1.500 1.500 0 0 1 17 5.500v9a1.500 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 3 14.500v-9A1.500 1.500 0 0 1 4.500 4zM8.500 7.500v5l4-2.500z',
-  Picture: 'M4.500 4h11A1.500 1.500 0 0 1 17 5.500v9a1.500 1.500 0 0 1-1.500 1.500h-11A1.500 1.500 0 0 1 3 14.500v-9A1.500 1.500 0 0 1 4.500 4zM3.500 14l4-4 3.500 3.500 2-2 3.500 3.500M13 8h.01',
-  Music: 'M7.500 14.500V5l8-1.500V13M7.500 14.500a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM15.500 13a2 2 0 1 1-4 0 2 2 0 0 1 4 0z',
-  read: 'M2.500 10S5 5 10 5s7.500 5 7.500 5-2.500 5-7.500 5-7.500-5-7.500-5zM10 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
-  write: 'M4 16l.8-3.200L13 4.600a1.700 1.700 0 0 1 2.400 2.400L7.200 15.200zM11.500 6l2.500 2.500',
+  colours: 'M10 3.5a6.5 6.5 0 0 0 0 13c1.5 0 1.5-1.2 1-2-.6-1 .2-2 1.3-2H14c1.5 0 2.5-1 2.5-2.5 0-3.7-3-6.5-6.5-6.5zM7 8.5h.01M10 6.5h.01M13 8.5h.01',
+  tag: 'M3.5 4.5a1 1 0 0 1 1-1h5.2l7 7-6.2 6.2-7-7zM7 7h.01',
+  globe: 'M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM3 10h14M10 3c2 2 2.8 4.5 2.8 7S12 15 10 17c-2-2-2.8-4.5-2.8-7S8 5 10 3z',
+  newer: 'M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM10 13.5V7M7.2 9.5L10 6.7l2.8 2.8',
+  before: 'M4.2 11.5A6 6 0 1 0 5.5 6L3.5 8M3.5 4v4h4M10 7v3.3l2.3 1.3',
+  power: 'M10 3v6.5M6.2 5.6a6 6 0 1 0 7.6 0',
+  nas: 'M5 3.5h10a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM8 3.5v13M12 3.5v13',
+  plus: 'M10 4.5v11M4.5 10h11',
+  send: 'M10 16V4.5M5.5 9L10 4.5 14.5 9',
+  Video: 'M4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4zM8.5 7.5v5l4-2.5z',
+  Picture: 'M4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4zM3.5 14l4-4 3.5 3.5 2-2 3.5 3.5M13 8h.01',
+  Music: 'M7.5 14.5V5l8-1.5V13M7.5 14.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM15.5 13a2 2 0 1 1-4 0 2 2 0 0 1 4 0z',
+  read: 'M2.5 10S5 5 10 5s7.5 5 7.5 5-2.5 5-7.5 5-7.5-5-7.5-5zM10 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  write: 'M4 16l.8-3.2L13 4.6a1.7 1.7 0 0 1 2.4 2.4L7.2 15.2zM11.5 6l2.5 2.5',
   none: 'M7 10h6',
-  usb: 'M10 17V3.500M7.500 6L10 3.500 12.500 6M10 13.500l-4-2V9M10 11.500l4-2V7',
+  usb: 'M10 17V3.5M7.5 6L10 3.5 12.5 6M10 13.5l-4-2V9M10 11.5l4-2V7',
 };
 const pic = (name, cls = '') => s('svg', { class: 'pic ' + cls, viewBox: '0 0 20 20', 'aria-hidden': 'true' }, s('path', { d: LINES[name] }));
 
@@ -117,7 +117,8 @@ const and = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and '
 const store = {
   now: {},
   get(k) { try { return store.now[k] ?? JSON.parse(localStorage.getItem(k)); } catch { return null; } },
-  set(k, v) { store.now[k] = v; try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } },
+  // A private window keeps nothing
+  set(k, v) { store.now[k] = v; try { localStorage.setItem(k, JSON.stringify(v)); } catch { } },
 };
 
 // --- Talking to the NAS ----------------------------------------------------------------------------
@@ -188,7 +189,7 @@ const button = (text, go, cls = '', props) => {
 };
 
 async function copy(text, near) {
-  if (window.isSecureContext) try { await navigator.clipboard.writeText(text); return true; } catch { /* the old way */ }
+  if (window.isSecureContext) try { await navigator.clipboard.writeText(text); return true; } catch { }
   // The modern way needs HTTPS, this one works everywhere
   const t = h('textarea', { class: 'sr', readonly: true, value: text });
   near.after(t);
@@ -724,7 +725,8 @@ const brand = (name, href) => h(href ? 'a' : 'strong', { class: 'brand', href },
 const folks = () => [...people()].sort((a, b) => (b === me.user) - (a === me.user) || order(a, b));
 const face = name => h('span', { class: 'face', 'aria-hidden': 'true' }, [...name][0]);
 async function signOut() {
-  try { await ask('logout', {}); } catch { /* signed out anyway */ }
+  // Without an answer one is signed out anyway
+  try { await ask('logout', {}); } catch { }
   signedOut('');
 }
 function setTitle(t) { document.title = (t ? t + ' · ' : '') + host(); }
@@ -1109,7 +1111,7 @@ function scene(lights) {
     box.now = now;
     box.replaceChildren(s('rect', { class: 'case', x: 1, y: 1, width: 118, height: 148, rx: 13 }), ...slot(bays()[0], 36), ...slot(bays()[1], 77),
       lamp(lights || (redLight() ? 'bad' : 'good'), 18.5, 24, 2.3), lamp(lights || (live?.net?.link === 0 ? 'off' : 'good'), 18.5, 34, 2.3),
-      s('circle', { class: 'grip copy', cx: 18.5, cy: 105, r: 2.6 }), s('path', { class: 'grip', d: 'M16 78h5v18h-5zM18.500 118.500v3' }), s('circle', { class: 'grip', cx: 18.5, cy: 122, r: 6 }));
+      s('circle', { class: 'grip copy', cx: 18.5, cy: 105, r: 2.6 }), s('path', { class: 'grip', d: 'M16 78h5v18h-5zM18.5 118.5v3' }), s('circle', { class: 'grip', cx: 18.5, cy: 122, r: 6 }));
   });
   // It stands in a landscape, with the sun or the moon behind the hills
   const hill = (c, d) => s('path', { class: c, d: d + 'V120H0z' });
@@ -1249,7 +1251,8 @@ function help(gone, fresh, missing, alone, keep) {
   const use = () => button('Use this disk', () => { eraser('repair', [fresh.dev]); }, 'main', { id: 'repair' });
   // The NAS knows which files and since when, and its message has the steps. They must be the same ones here, and nothing beside them
   if (keep) {
-    const list = keep.split(/\. [1-9]\. /).slice(1).map(t => t.replace(/\.?$/, '.')); // "Disk 1. 2. Shut": the number of a step comes after a full stop
+    // "Disk 1. 2. Shut": the number of a step comes after a full stop
+    const list = keep.split(/\. [1-9]\. /).slice(1).map(t => t.replace(/\.?$/, '.'));
     return card(h('p', { class: 'soft' }, keep.split(/ 1\. /)[0]), list.length > 0 && h('ol', { class: 'steps' }, list.map(t => h('li', {}, h('span', {}, t)))), fresh && use());
   }
   const old = fresh && conf.scan.disks.find(d => d.dev === fresh.dev && d.files);
@@ -2415,7 +2418,8 @@ function torrents() {
 // Everybody in one list, and beside it who is open: the account, and the folders with what this person may do there. A choice counts at once,
 // there is nothing to save
 let chosen = '';
-const wished = new Map();   // "folder/person": what was chosen, until the NAS has stored it
+// "folder/person": what was chosen, until the NAS has stored it
+const wished = new Map();
 const levelOf = (f, u) => wished.get(f.name + '/' + u) ?? f.access[u] ?? 'none';
 let storing = Promise.resolve();
 function allow(name, u, level, back) {
@@ -2584,6 +2588,7 @@ const changeSigning = () => dialog('Sign copies', shut => {
   windowFoot(shut, submit('Save')), () => which === signingNow()[0] ? shut() : apply(shut, '', [['signing', which]]));
 }, 'input:checked');
 
+
 const changeName = () => dialog('Change the name', shut => {
   const f = field('Name of the NAS', { value: host(), maxlength: 15, required: true }, 'The page is at a new address afterwards. Copies that are running stop.');
   return form(h('div', { class: 'body' }, f), windowFoot(shut, submit('Change')), async () => {
@@ -2701,8 +2706,9 @@ let step = 0;
 // What was typed stays when going back or loading the page again. Never passwords.
 const draft = (() => {
   let d = {};
-  try { d = JSON.parse(sessionStorage.getItem('draft')) || {}; } catch { /* start empty */ }
-  return new Proxy(d, { set(o, k, v) { o[k] = v; try { sessionStorage.setItem('draft', JSON.stringify(o)); } catch { /* only kept until reload */ } return true; } });
+  // What cannot be read starts empty, and what cannot be stored is only kept until the page is loaded again
+  try { d = JSON.parse(sessionStorage.getItem('draft')) || {}; } catch { }
+  return new Proxy(d, { set(o, k, v) { o[k] = v; try { sessionStorage.setItem('draft', JSON.stringify(o)); } catch { } return true; } });
 })();
 const keep = (f, k) => { f.input.addEventListener('input', () => { draft[k] = f.input.value; }); return f; };
 
@@ -2986,7 +2992,7 @@ function stepDone() {
     warning(QNAP_PAGE),
     draft.fixed && warning('The NAS now changes to ' + draft.fixed + '. Open its home page within two minutes, else it goes back to an automatic address.'),
     h('div', { class: 'foot' }, h('span'), h('a', { class: 'btn main', href: to, onclick: e => {
-      try { sessionStorage.removeItem('draft'); } catch { /* nothing kept */ }
+      try { sessionStorage.removeItem('draft'); } catch { }
       if (to === '/') { e.preventDefault(); me.phase = 'ready'; location.hash = ''; frame(); poll(); }
     } }, 'Open home page')));
 }
