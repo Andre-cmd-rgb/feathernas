@@ -1,0 +1,59 @@
+From fb3c0c0cd30d770d5a0668ab86c3bdd21ae899b5 Mon Sep 17 00:00:00 2001
+From: Namjae Jeon <linkinjeon@kernel.org>
+Date: Thu, 13 Aug 2026 09:03:00 +0900
+Subject: [PATCH] ksmbd: encrypt interim responses to encrypted requests
+
+commit 2a0e037648da5695ab56dace74bda28eb6402b5f upstream.
+
+If a request has to wait, the client first gets an interim response. The
+one to an encrypted request is encrypted now, like every other response
+to it. Some clients end the connection otherwise.
+
+[feathernas: only the part for smb2_send_interim_resp(). 6.18 sends no
+interim response for the first requests of a compound, and does not
+support CHANGE_NOTIFY]
+
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+---
+ fs/smb/server/smb2pdu.c | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 37ea82b..7b49579 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -729,6 +729,24 @@ void release_async_work(struct ksmbd_work *work)
+ 	 */
+ }
+ 
++static int smb2_send_interim_work(struct ksmbd_work *in_work,
++				  struct ksmbd_work *work)
++{
++	int err = 0;
++
++	in_work->encrypted = work->encrypted;
++	if (work->encrypted && work->sess && work->sess->enc &&
++	    work->conn->ops->encrypt_resp) {
++		in_work->sess = work->sess;
++		err = work->conn->ops->encrypt_resp(in_work);
++		in_work->sess = NULL;
++	}
++	if (err)
++		return err;
++
++	return ksmbd_conn_write(in_work);
++}
++
+ void smb2_send_interim_resp(struct ksmbd_work *work, __le32 status)
+ {
+ 	struct smb2_hdr *rsp_hdr;
+@@ -753,7 +771,8 @@ void smb2_send_interim_resp(struct ksmbd_work *work, __le32 status)
+ 	smb2_set_err_rsp(in_work);
+ 	rsp_hdr->Status = status;
+ 
+-	ksmbd_conn_write(in_work);
++	if (smb2_send_interim_work(in_work, work))
++		ksmbd_debug(SMB, "failed to send interim response\n");
+ 	ksmbd_free_work_struct(in_work);
+ 
+ 	/*

@@ -8,9 +8,11 @@
   smb_raw.py PORT USER%PASSWORD SHARE sessions   how many times one connection can sign in
   smb_raw.py PORT USER%PASSWORD SHARE signing    requests with and without a signature
   smb_raw.py PORT USER%PASSWORD SHARE inside     copies inside one file, by the server, where old and new place overlap
+  smb_raw.py PORT USER%PASSWORD SHARE encrypted  somebody with encryption who has to wait for a lock
 Prints one line of JSON.
 """
 import json
+import os
 import struct
 import sys
 import time
@@ -27,7 +29,8 @@ RESUME_KEY, COPY_CHUNKS = 0x140078, 0x1480f2
 class Client:
     """One signed connection with one share. Every request and every answer is sent and read by itself"""
 
-    def __init__(self, port, user, password, share):
+    def __init__(self, port, user, password, share, encrypt=False):
+        self.encrypt, self.clear = encrypt, 0  # how many answers to a request with encryption came without
         self.c = smb3.SMB3("127.0.0.1", "127.0.0.1", sess_port=port, timeout=20, preferredDialect=s3.SMB2_DIALECT_302)
         self.c._Connection["RequireSigning"] = True  # else impacket makes no key for signatures
         self.c.login(user, password)
@@ -47,14 +50,31 @@ class Client:
         p["Command"], p["Data"], p["MessageID"] = command, body, mid
         p["CreditCharge"], p["CreditRequestResponse"] = 1, 10
         p["SessionID"], p["TreeID"] = self.c._Session["SessionID"], self.tree
-        if sign:
+        if sign and not self.encrypt:
             p["Flags"] = s3.SMB2_FLAGS_SIGNED
             self.c.signSMB(p)
-        self.c._NetBIOSSession.send_packet(p.getData())
+        self.c._NetBIOSSession.send_packet(self.sealed(p.getData()) if self.encrypt else p.getData())
         return mid
 
+    def sealed(self, data):
+        h = s3.SMB2_TRANSFORM_HEADER()
+        h["Nonce"], h["OriginalMessageSize"] = os.urandom(11), len(data)
+        h["EncryptionAlgorithm"], h["SessionID"] = s3.SMB2_ENCRYPTION_AES128_CCM, self.c._Session["SessionID"]
+        aes = smb3.AES.new(self.c._Session["EncryptionKey"], smb3.AES.MODE_CCM, h["Nonce"])
+        aes.update(h.getData()[20:])
+        data, h["Signature"] = aes.encrypt_and_digest(data)
+        return h.getData() + data
+
     def answer(self, seconds=20):
-        p = s3.SMB2Packet(self.c._NetBIOSSession.recv_packet(seconds).get_trailer())
+        data = self.c._NetBIOSSession.recv_packet(seconds).get_trailer()
+        if data[:4] == b"\xfdSMB":
+            h = s3.SMB2_TRANSFORM_HEADER(data)
+            aes = smb3.AES.new(self.c._Session["DecryptionKey"], smb3.AES.MODE_CCM, h["Nonce"][:11])
+            aes.update(data[20:52])
+            data = aes.decrypt_and_verify(data[52:], h["Signature"])
+        else:
+            self.clear += self.encrypt
+        p = s3.SMB2Packet(data)
         return p["Status"], p
 
     def ask(self, command, body):
@@ -187,6 +207,19 @@ def inside(*who):
     return {"wrong": {k: v for k, v in wrong.items() if v}, "copies": answers.count(True)}
 
 
+def encrypted(*who):
+    """The answer "please wait" has to be encrypted like every other one. Some PCs end the connection otherwise"""
+    a, b = Client(*who), Client(*who, encrypt=True)
+    fa, fb = (x.open("encrypted.txt", 0x120089, 3) for x in (a, b))
+    a.lock(fa, EXCLUSIVE | NOW)
+    has = a.answer()[0]
+    b.lock(fb, EXCLUSIVE)
+    wait = b.answer()[0]
+    a.lock(fa, UNLOCK)
+    return {"has": has, "wait": wait, "unlock": a.answer()[0], "then": b.answer()[0], "in_clear_text": b.clear}
+
+
 if __name__ == "__main__":
     port, login, share, what = sys.argv[1:]
-    print(json.dumps({"locks": locks, "cancels": cancels, "refused": refused, "sessions": sessions, "signing": signing, "inside": inside}[what](int(port), *login.split("%", 1), share)))
+    print(json.dumps({"locks": locks, "cancels": cancels, "refused": refused, "sessions": sessions, "signing": signing, "inside": inside,
+                      "encrypted": encrypted}[what](int(port), *login.split("%", 1), share)))
