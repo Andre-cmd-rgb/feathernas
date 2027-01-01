@@ -93,6 +93,16 @@ def build(tar):
                         f"{SRC}/tool.c", f"{SRC}/usb.c", *wrap, f"{m}/monocypher.c", f"{m}/optional/monocypher-ed25519.c"], check=True)
 
 
+def narrow():
+    """The tool with numbers as large as on the NAS, 32 bit. None if the compiler cannot do that. Without its sanitizers: they need more packages"""
+    out, m = tool + "-32", os.path.join(work, "src")
+    if run("gcc", "-m32", "-xc", "-o", out, "-", input="#include <stdio.h>\nint main(void) { return puts(\"\") < 0; }").returncode or run(out).returncode:
+        return None
+    run("gcc", "-m32", "-O2", "-w", "-std=gnu11", "-D_FILE_OFFSET_BITS=64", "-D_TIME_BITS=64", f"-I{m}", f"-I{m}/optional", "-o", out,
+        f"{SRC}/tool.c", f"{SRC}/usb.c", f"{m}/monocypher.c", f"{m}/optional/monocypher-ed25519.c", check=True)
+    return out
+
+
 def partitions():
     for size_gb, label in ((1000, "dos"), (2000, "dos"), (3000, "gpt"), (4000, "gpt"), (8000, "gpt")):
         p = os.path.join(work, "disk")
@@ -550,6 +560,19 @@ def unclean():
         x = run(tool, "unclean", p)
         assert x.returncode in (0, 1) and not x.stderr, (at, x)
         patch(p, at, old)
+    # Wrong lengths: each comes to an end and says "perhaps"
+    first = mft + 3 * 1024 + word(p, mft + 3 * 1024 + 20)
+    second = first + word(p, first + 4, 4)
+    small = narrow()
+    if not small:
+        print("SKIPPED: gcc-multilib is missing, so wrong lengths were only tested with 64 bit")
+    for at, n in ((first, 0), (first, 23), (first, 1 << 31), (second, (1 << 32) - 1), (second, (1 << 32) - 24), (second, (1 << 32) + first - second)):
+        old = patch(p, at + 4, n.to_bytes(4, "little"))
+        for t in filter(None, (tool, small)):
+            x = run(t, "unclean", p, timeout=30)
+            assert x.returncode == 1 and not x.stderr, (t, at - first, n, x)
+        patch(p, at + 4, old)
+    assert not small or run(small, "unclean", p).returncode == 0
 
 
 def idle():

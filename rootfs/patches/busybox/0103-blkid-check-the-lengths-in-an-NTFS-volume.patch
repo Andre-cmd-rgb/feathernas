@@ -1,0 +1,33 @@
+blkid: check the lengths in an NTFS volume
+
+Each length has to fit into the record before it is used, so the search comes to an end with any volume. The copies of BusyBox on GitHub
+have no correction for this yet (1 January 2027).
+
+--- a/util-linux/volume_id/ntfs.c
++++ b/util-linux/volume_id/ntfs.c
+@@ -151,7 +151,7 @@
+ 	attr_off = le16_to_cpu(mftr->attrs_offset);
+ 	dbg("file $Volume's attributes are at offset %i", attr_off);
+ 
+-	while (1) {
++	while (attr_off + sizeof(struct file_attribute) <= mft_record_size) {
+ 		struct file_attribute *attr;
+ 
+ 		attr = (struct file_attribute*) &buf[attr_off];
+@@ -159,13 +159,11 @@
+ 		attr_len = le32_to_cpu(attr->len);
+ 		val_off = le16_to_cpu(attr->value_offset);
+ 		val_len = le32_to_cpu(attr->value_len);
+-		attr_off += attr_len;
+-
+-		if (attr_len == 0)
+-			break;
+ 
+-		if (attr_off >= mft_record_size)
++		/* It has to fit, so that this comes to an end */
++		if (attr_len == 0 || attr_len > mft_record_size - attr_off)
+ 			break;
++		attr_off += attr_len;
+ 
+ 		if (attr_type == MFT_RECORD_ATTR_END)
+ 			break;

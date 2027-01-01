@@ -10809,6 +10809,21 @@ def folder_blocks(image, folder):
     return int(size), [int(b) for b in out]
 
 
+def ntfs_remains(image):
+    """Gives a FAT32 stick without "-s" of 200 MB and more the marks of NTFS, and there a list of two entries whose lengths are wrong"""
+    with open(image, "r+b") as f:
+        b = f.read(512)
+        cluster = b[13] * struct.unpack_from("<H", b, 11)[0]
+        mft = struct.unpack_from("<Q", b, 48)[0] * cluster  # FAT32 has other numbers there, and they stay
+        check(mft + 4096 <= os.path.getsize(image), f"the stick ends before {mft}")
+        f.seek(3)
+        f.write(b"NTFS    ")
+        f.seek(64)
+        f.write(b"\xf6")  # 1024 bytes each
+        f.seek(mft + 3 * 1024)
+        f.write((b"FILE" + struct.pack("<HH", 48, 3) + bytes(12) + struct.pack("<H", 56)).ljust(56, b"\0") + struct.pack("<II16xII", 0x10, 24, 0x30, (1 << 32) - 24))
+
+
 @test("USB sticks with a damaged file system: what the kernel says once is not forgotten, and a spot that can be read the second time is no damage")
 def usb_damaged(s):
     n = usb_nas(s, s.mirror())
@@ -10866,13 +10881,25 @@ def usb_damaged(s):
         n.sh(f"rm -rf '{COPIES}/{name}'")
     note("Damaged file systems that were not called complete", ", ".join(seen))
     # A spot in a folder on FAT that cannot be read the first time only
-    if not s.case("ONCE"):
-        return
-    p = stick_image(n, "once", d, "vfat")
-    at, j, told = usb_after(n, lambda: n.plug_stick(p, bad=sector_of(p, "DCIM")[0], times=6), 600)
-    check("I/O error, dev" in n.sh("dmesg"), "the spot could be read at once, so this shows nothing")
-    check(usb_honest(n, "ONCE", d, told, "readable the second time") == 0 and told["ok"], f"readable the second time: {j} {told}")
-    n.pull_stick(at)
+    if s.case("ONCE"):
+        p = stick_image(n, "once", d, "vfat")
+        at, j, told = usb_after(n, lambda: n.plug_stick(p, bad=sector_of(p, "DCIM")[0], times=6), 600)
+        check("I/O error, dev" in n.sh("dmesg"), "the spot could be read at once, so this shows nothing")
+        check(usb_honest(n, "ONCE", d, told, "readable the second time") == 0 and told["ok"], f"readable the second time: {j} {told}")
+        n.pull_stick(at)
+    # FAT with damaged remains of NTFS: whatever looks at them comes to an end, and the next stick is copied as well
+    if s.case("REMAINS"):
+        few = os.path.join(n.work, "few")
+        os.makedirs(few)
+        for i in range(5):
+            rnd_file(f"{few}/picture {i}.jpg", 30000 + i, 500 + i)
+        for name, mb in (("QEMU HARDDISK", 220), ("AFTER", 48)):  # the first one shows no name of its own
+            p = stick_image(n, f"remains{mb}", few, "vfat", mb=mb, label="AFTER")
+            if mb == 220:
+                ntfs_remains(p)
+            at, j, told = usb_after(n, lambda: n.plug_stick(p, serial=name), 300)
+            check(usb_honest(n, name, few, told, name) == 0, f"{name}: {j} {told}")
+            n.pull_stick(at)
 
 
 @test("Two USB sticks at once, and two partitions of one: what is wrong with one of them does not concern the other one")
