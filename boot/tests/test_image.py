@@ -10,6 +10,7 @@ power cuts at any write, disks that are pulled and come back.
 """
 import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -877,6 +878,173 @@ def spare_cases(b):
     b.bay(0, None), b.bay(1, None)
 
 
+def unreadable_cases(b):
+    """One sector of a disk cannot be read any more. The other disk, a new one or one that was away, still has to be able to start the NAS alone"""
+    v1, v2, v3, v4 = (image(i) for i in (1, 2, 3, 4))
+    part, note, where = R + "/sys/block/md0/slaves/sda2", R + "/run/feather/notes/start", R + "/ctl/unreadable"
+    at = {k: int(L[k]) for k in ("SLOT_a", "SLOT_b", "FLAG_a", "FLAG_b", "INFO_a", "INFO_b", "HEAD")}
+    get = lambda name, place, n=1: FileDisk(b.loops[name]).read(A + at[place], n)
+    flags = lambda name: tuple(get(name, "FLAG_" + s)[:4].strip(b"\0").decode("latin1") for s in "ab")
+    named = lambda name: get(name, "HEAD").startswith(L["AREA_MAGIC"].encode())
+    holds = lambda name, s, img: get(name, "SLOT_" + s, len(img) // 512) == img
+
+    def sector(bay=None, place="SLOT_a", plus=0):
+        """this one cannot be read. Without a name all can: the disk has put another one in its place"""
+        if os.path.exists(where):
+            os.unlink(where)
+        if bay is not None:
+            put(where, "/dev/sd%s %d\n" % ("ba"[bay], A + at[place] + plus))
+
+    def alone(bay):
+        """this disk is the only one"""
+        other = b.bays[1 - bay]
+        b.bay(1 - bay, None)
+        got = [b.power_on()[:2] for _ in range(2)]
+        b.bay(1 - bay, other)
+        return got
+
+    def begin(second=True):
+        """one: in use, version 1, with a copy. two: new, in the other bay, and in the mirror already"""
+        b.foreign = set()
+        sector()
+        b.bay(0, "one"), b.bay(1, None)
+        b.install("one", v1)
+        assert b.power_on()[0] == "OURS" and b.ctl("good first") == 0 and (not second or b.ctl("spare") == 0), b.out
+        b.bay(1, "two")
+        b.wipe("two")
+        put(part, "")
+        assert b.power_on()[0] == "OURS" and b.ctl("good") == 0, b.out
+
+    for name, place, plus, want in (("behind the image in slot a", "SLOT_a", 20000, ("FN1+", "FN2+")), ("behind the image in slot b", "SLOT_b", 20000, ("FN1+", "FN2+")),
+                                    ("in the second choice", "SLOT_b", 9, ("FN1+", "")), ("in the first choice", "SLOT_a", 9, ("", "FN2+")), ("the first one of the first choice", "SLOT_a", 0, ("", "FN2+"))):
+        begin()
+        sector(0, place, plus)
+        ok = b.ctl("disk sda") == 0 and flags("two") == want and not os.path.exists(note)
+        check("a new disk, and a sector of the old one cannot be read, %s: it gets what can be read" % name, ok, (flags("two"), b.out))
+        check("  and starts the NAS alone", alone(1) == [("OURS", 1)] * 2, flags("two"))
+
+    # Version 1 runs and cannot be read, and version 2 has never been started. So the new disk could get an image, but none that starts
+    def no_way():
+        begin()
+        assert b.ctl("write b /tmp/img", img=v2) == 0, b.out
+        sector(0, "SLOT_a", 9)
+    no_way()
+    check("the only version that starts cannot be read: that is an error, and the page says it", b.ctl("disk sda") == 1 and "cannot start" in b.out and os.path.exists(note) and "does not start" in open(note).read(), b.out)
+    check("  the new disk has nothing that looks like a system", flags("two") == ("", "") and not named("two"), flags("two"))
+    check("  at the next start the same", b.power_on()[1] == 1 and not os.path.exists(note) and b.ctl("good") == 0 and b.ctl("spare") == 1 and os.path.exists(note) and not named("two"), b.out)
+    sector()
+    check("  the disk can read it again: the next start puts it right, and nothing is on the page", b.power_on()[1] == 1 and b.ctl("good") == 0 and b.ctl("spare") == 0 and not os.path.exists(note) and
+          flags("two")[0] == "FN1+" and named("two"), (flags("two"), b.out))
+    check("  and the new disk starts the NAS alone", alone(1) == [("OURS", 1)] * 2, flags("two"))
+    no_way()
+    b.ctl("disk sda")
+    told = os.path.exists(note)
+    sector()
+    check("the same without a restart: the message goes when a disk has got its copy", told and b.ctl("disk sda") == 0 and not os.path.exists(note), b.out)
+    no_way()
+    b.ctl("disk sda")
+    sector()
+    check("  or when the next look finds nothing wrong", os.path.exists(note) and b.ctl("spare") == 0 and not os.path.exists(note) and flags("two")[0] == "FN1+", b.out)
+    no_way()
+    before = get("two", "HEAD", N)
+    check("  a dry run says it and writes nothing, also not to the page", b.ctl("-n disk sda") == 1 and not os.path.exists(note) and get("two", "HEAD", N) == before and not b.log, b.out)
+
+    # The system is in the flash memory and starts without disks. So the disk is in use as a place for settings, and "follow" brings the rest
+    no_way()
+    mtd, head, line = R + "/proc/mtd", R + "/dev/mtd7", open(R + "/proc/cmdline").read()
+    put(mtd, 'dev:    size   erasesize  name\nmtd7: 00010000 00010000 "head"\n'), put(head, L["FLASH_MAGIC"] + "\n")
+    put(R + "/proc/cmdline", re.sub(r"feather.slot=\w ?", "", line))
+    check("the same, but the system is in the flash memory: no error, and the disk has room for the settings", b.ctl("disk sda") == 0 and not os.path.exists(note) and named("two") and flags("two") == ("", ""), b.out)
+    check("  then it gets this version from there", b.ctl("follow /tmp/img", img=v1) == 0 and "FN1+" in flags("two"), (flags("two"), b.out))
+    os.unlink(mtd), os.unlink(head), put(R + "/proc/cmdline", line)
+
+    # A power cut at each write, while the first choice cannot be read
+    def again(saved):
+        """the same disks in the same bays, as the system has found them at its start"""
+        shutil.rmtree(R + "/run")
+        b.restore(saved)
+        b.judge()
+    begin()
+    sector(0, "SLOT_a", 9)
+    saved = b.save()
+    n, bad, k = 0, [], 0
+    while True:
+        k += 1
+        for mode in ("none", "half", "late", "all"):
+            again(saved)
+            b.ctl("disk sda", cut=(k, mode))
+            hit = b.cut
+            if not hit:
+                break
+            n += 1
+            broken = [s for s, f in zip("ab", flags("two")) if f in ("FN1+", "FN2+") and not holds("two", s, v1)]
+            ok = b.power_on()[:2] == ("OURS", 1) and b.ctl("good") == 0 and b.ctl("spare") == 0 and not os.path.exists(note) and not broken
+            if not ok or alone(1) != [("OURS", 1)] * 2:
+                bad.append((k, mode, flags("two"), broken, b.out))
+        if not hit:
+            break
+    check("%d power cuts while a new disk gets what can be read: the next start gives it the rest, and it starts the NAS alone" % n, n >= 20 and not bad, bad[:3])
+
+    # A disk was away during two updates. It has versions 1 and 2, the other one has 3 and 4. Each of them in each bay
+    def away(bay, cannot, plus=9, confirmed=True, good=True):
+        b.foreign = set()
+        sector()
+        for i, name in ((bay, "one"), (1 - bay, "two")):
+            b.bay(i, name)
+            b.install(name, v1)
+        assert b.power_on()[0] == "OURS" and b.ctl("good first") == 0, b.out
+        for img, s in ((v2, "b"), (v3, "a"), (v4, "b")):
+            assert b.ctl("write %s /tmp/img" % s, img=img) == 0 and b.ctl("try " + s) == 0 and b.power_on()[3] == s and b.ctl("good") == 0, b.out
+            if img is v2:
+                b.bay(1 - bay, None)
+        if not confirmed:
+            FileDisk(b.loops["two"]).write(A + at["INFO_a"], b"confirmed=0\nfails=1\n".ljust(512, b"\0"))
+        # It comes back while the NAS runs, or U-Boot could take its older version
+        b.bay(1 - bay, "two")
+        sector(bay, cannot, plus)
+        return good and b.ctl("good"), b.out
+    for bay in (0, 1):
+        name = "a disk was away, now in bay %d. " % (2 - bay)
+        rc, out = away(bay, "SLOT_a")
+        check(name + "The version before cannot be read from the other one: it gets the new version, and its own older one stays the way back",
+              rc == 0 and holds("two", "a", v1) and holds("two", "b", v4) and flags("two") == ("FN2+", "FN1+"), (flags("two"), out))
+        check("  the disk that runs is as before", flags("one") == ("FN2+", "FN1+"), flags("one"))
+        check("  alone it starts both, in turn", alone(1 - bay) == [("OURS", 4), ("OURS", 1)], out)
+        rc, out = away(bay, "SLOT_a", confirmed=False)
+        check("  if its own was never well, it is not used", rc == 0 and flags("two") == ("", "FN1+") and alone(1 - bay) == [("OURS", 4)] * 2, (flags("two"), out))
+        rc, out = away(bay, "SLOT_b")
+        check(name + "The running version cannot be read: it keeps both of its own, and says so", rc == 0 and "cannot be read back" in out and holds("two", "a", v1) and holds("two", "b", v2) and
+              flags("two") == ("FN2+", "FN1+") and flags("one") == ("FN2+", "FN1+"), (flags("two"), out))
+        check("  alone it starts both, in turn", alone(1 - bay) == [("OURS", 2), ("OURS", 1)], out)
+        rc, out = away(bay, "SLOT_b", 20000)
+        check(name + "A sector behind the running version cannot be read: it gets both", rc == 0 and holds("two", "a", v3) and holds("two", "b", v4) and flags("two") == ("FN2+", "FN1+"), (flags("two"), out))
+        away(bay, "SLOT_a", good=False)
+        saved = b.save()
+        bad, n = [], 0
+        for k in range(1, 30):
+            for mode in ("none", "half", "late", "all"):
+                again(saved)
+                b.ctl("good", cut=(k, mode))
+                hit = b.cut
+                if not hit:
+                    break
+                n += 1
+                if any(f[-1:] == "+" and not any(holds(x, s, v) for v in (v1, v2, v3, v4)) for x in ("one", "two") for s, f in zip("ab", flags(x))) or not holds("two", "a", v1):
+                    bad.append((k, mode, flags("one"), flags("two")))
+                got = b.power_on()[1]
+                if got == 2:                                                    # nothing was written yet, and U-Boot has asked the disk that was away first. See "ahead"
+                    b.ctl("good")
+                    got = b.power_on()[1]
+                if got != 4 or b.ctl("good") or flags("two") != ("FN2+", "FN1+") or alone(1 - bay) != [("OURS", 4), ("OURS", 1)]:
+                    bad.append((k, mode, "then", flags("one"), flags("two"), b.out))
+            if not hit:
+                break
+        check("  %d power cuts in that" % n, n >= 15 and not bad, bad[:3])
+    sector()
+    os.unlink(part)
+    b.bay(0, None), b.bay(1, None)
+
+
 def silent_cases(b):
     """A disk that is there but answers no read. The start of the system lists it. It must not hold up anything."""
     v1, v2 = image(1), image(2)
@@ -1245,7 +1413,7 @@ def lives(b):
 
 
 # Without a name all of them, one after the other. They do not need each other, so boot-model.sh runs them at the same time
-SECTIONS = {"starts": (scenarios, review_cases, foreign_cases), "spare": (spare_cases, lambda b: cuts(b, copy=True)), "silent": (silent_cases,), "cuts": (cuts,), "away": (away_cuts,), "older": (older_comes_back,),
+SECTIONS = {"starts": (scenarios, review_cases, foreign_cases), "spare": (spare_cases, lambda b: cuts(b, copy=True)), "silent": (silent_cases,), "unreadable": (unreadable_cases,), "cuts": (cuts,), "away": (away_cuts,), "older": (older_comes_back,),
             "lives": (lives,)}
 
 

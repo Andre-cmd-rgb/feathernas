@@ -32,6 +32,9 @@ What people who use or build featherNAS notice. The newest release is at the top
   15 minutes.
 - **The NAS says so if it cannot store that the key of your VPN is gone, or a new one.** The old one would be there again after a restart.
 - **A torrent with more than 50 folders in each other is refused at once.** It was loaded, never got into your folder, and kept the disks busy for ever.
+- **A new disk can start the NAS alone, also if the old one has a bad spot.** One sector that could not be read, even an unused one behind
+  the system, was enough to leave the new disk without a system, and only the log said so. Now it gets everything that can be read. If that is not
+  enough to start, the page says it, and the NAS tries again at each start.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.

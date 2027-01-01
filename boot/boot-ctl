@@ -294,11 +294,13 @@ changes_put() { # DISK NUMBER
 	[ "$WRITE" != 1 ] || fresh "$1"
 }
 
-copy_slot() { # FROM TO SLOT. The marker of the target stays off
-	local start rest=$((SLOT_SECTORS - 1))
+copy_slot() { # FROM TO SLOT. The marker of the target stays off. No if FROM has no complete image there: then nothing is written
+	local start rest
 	start=$(at SLOT "$3")
+	# Only the image. One sector behind it that cannot be read must not keep another disk from ever starting the system
+	slot_ok "$1" "$3" || return 1
+	rest=$((IMG_SECTORS - 1))
 	mark "$2" "$3" off
-	disk_get "$1" "$start" "$SLOT_SECTORS" > "$T/slot"
 	$BB dd if="$T/slot" of="$T/header" bs=512 count=1 2> /dev/null
 	# The first sector comes last: by this one alone "settle" knows a copy, so one that the power has cut in the middle must not have it
 	disk_put "$2" $((start + 1)) $rest "$T/slot" "image $3, copied from $1" 1
@@ -313,6 +315,10 @@ copy_slot() { # FROM TO SLOT. The marker of the target stays off
 		[ "$(head_of "$2" "$3")" = "$(file_md5 "$T/header")" ] || die "$2: image $3 reads back differently"
 	fi
 	info_put "$2" "$3" "$(info "$1" "$3" confirmed)" "$(info "$1" "$3" fails)"
+}
+
+own_slot() { # DISK SLOT, when the other disk has no complete image for it. What this disk has there is older, but better than none if it was well once
+	[ "$(info "$1" "$2" confirmed)" = 1 ] && slot_ok "$1" "$2"
 }
 
 slot_ok() { # DISK SLOT: is there a complete image? Reads all of it
@@ -405,9 +411,11 @@ need_run() { [ -n "$RUN" ] && [ -n "$FROM" ] || die "this system was not started
 # sees to it that it begins again later. Its number is in the file. A "dd" that still writes holds the lock as well
 LOCK=/run/feather/boot-ctl.lock
 AGAIN= # not empty: a copy was stopped, or the disks have changed, so there may be one to make
+UNDONE= # not empty: "disk" has begun, and the disk cannot start the system yet
 STOPPED= FILLS= # only for "spare": somebody has stopped it, and the process that is just writing
 ended() {
 	$BB rm -rf "$T"
+	[ -z "$UNDONE" ] || unable
 	# Not where the signal is handled: in the middle of a command the words would go wherever its output goes
 	[ -z "$STOPPED" ] || echo "the second copy of this version is stopped: another boot-ctl has to write" >&8
 	# Not in a trial: "good" has not been there then. And "spare" itself looks whether there is something to do
@@ -446,10 +454,13 @@ last_chance() {
 }
 
 settle() { # DISK: brings one disk to the state that "good" has decided on
-	local s
+	local s case=$case back=$back # what is different for this disk says nothing about the next one
 	# A disk with other images (it was away during an update) gets ours first
 	[ "$1" = "$FROM" ] || for s in $RUN $o; do
-		[ "$(head_of "$1" $s)" = "$(head_of "$FROM" $s)" ] || copy_slot "$FROM" "$1" $s
+		[ "$(head_of "$1" $s)" != "$(head_of "$FROM" $s)" ] && ! copy_slot "$FROM" "$1" $s || continue
+		[ $s = "$o" ] || die "$FROM: the running version cannot be read back. $1 keeps what it has"
+		case=normal back=off
+		! own_slot "$1" $s || back=FN2+
 	done
 	# In this order one of the two is armed at any moment
 	if [ $case = retry ]; then
@@ -556,6 +567,14 @@ spare_later() { # [HOW OFTEN IT HAS FOUND THE LOCK TAKEN]: in the background, no
 }
 
 NOTE=/run/feather/notes/spare # the page shows it, without the red light
+# A disk that is in use cannot start the system. Without a word nobody would know before the other one is gone
+UNABLE=/run/feather/notes/start
+unable() { # not if the system is in the flash memory: that one starts without disks, and gives them their copy later, see "follow"
+	[ "$WRITE" = 1 ] && [ -d /run/feather ] && [ -n "$RUN" ] && [ -z "$FLASH" ] || return 0
+	$BB mkdir -p "${UNABLE%/*}"
+	echo "One disk has no copy of the system, because it could not be written there, or not be read from the other disk. The NAS works, but it does not start with this disk alone. It tries again at each start." > $UNABLE
+}
+can_start() { case "$(flag_get "$1" a) $(flag_get "$1" b)" in *FN*) ;; *) return 1 ;; esac; } # DISK. An image gets its marker last
 
 looks() { # DISK SLOT: empty, copy (of $T/copy), other or damaged
 	disk_get "$1" "$(at SLOT "$2")" 1 > "$T/first"
@@ -604,20 +623,21 @@ spare() {
 		exec 8>&1 # the log, wherever a command sends its output when the signal comes
 		trap 'STOPPED=1; [ -z "$FILLS" ] || kill "$FILLS" 2> /dev/null; exit 1' 15
 	}
-	local o d look= empty= full= ok= bad=
+	local o d look= empty= full= ok= bad= left=
 	o=$(other "$RUN")
 	# A new disk gets its copy of the system when it is taken into use. If the NAS was restarted in the middle of that, or the copy could not
 	# be read back, the disk has the files but cannot start the NAS without the other one, and nobody would know. Only one that is in use here
 	for d in $INTERNAL; do
 		[ -e "/sys/block/md0/slaves/${d}2" ] || [ -e "/sys/block/md1/slaves/${d}2" ] || continue
-		[ "$(area_place "$d")" = own ] && ! area_is_ours "$d" && usable "$d" spare || continue
+		[ "$d" != "$FROM" ] && [ "$(area_place "$d")" = own ] && ! { area_is_ours "$d" && can_start "$d"; } && usable "$d" spare || continue
 		echo "$d has no copy of the system. It gets one now"
 		(disk "$d") & # as with "fill" below
 		FILLS=$!
-		if wait $FILLS; then DISKS="$DISKS $d"; else echo "$d will not be able to start the system"; fi
+		if wait $FILLS; then DISKS="${DISKS%" $d"} $d"; else left=1; echo "$d will not be able to start the system"; fi
 		FILLS=
 		save_there
 	done
+	if [ -n "$left" ]; then unable; else [ "$WRITE" != 1 ] || $BB rm -f $UNABLE; fi
 	for d in $DISKS; do
 		# Only where this version is confirmed and the first choice, and the other slot is not in use
 		[ "$(info "$d" "$RUN" confirmed) $(flag_get "$d" "$RUN") $(flag_get "$d" "$o")" = "1 FN1+ off" ] && look="$look $d"
@@ -844,7 +864,8 @@ disk() { # DISK
 	[ "$(judged "$1")" != foreign ] || die "$1 belongs to another NAS. First: settings take $1"
 	AGAIN=1 # a copy that began while this disk had no partitions of ours did not see it, or found no disk at all
 	[ "$1" != "$FROM" ] || return 0
-	local s d
+	local s d got= w_a=off w_b=off
+	UNDONE=1
 	[ -n "$FROM" ] || for d in $DISKS; do [ "$d" = "$1" ] || { FROM=$d; break; }; done
 	if ! area_is_ours "$1"; then
 		$BB dd if=/dev/zero of="$T/zero" bs=512 count="$SLOT_a" 2> /dev/null
@@ -852,6 +873,9 @@ disk() { # DISK
 		s=$((PARTNER + 8))
 		disk_put "$1" 0 "$PARTNER" "$T/zero" "zeros: clears markers" $((SLOT_a - PARTNER))
 		disk_put "$1" "$s" $((SLOT_a - s)) "$T/zero" "zeros: clears settings" "$s"
+		# Nor is there a version of ours. An image of somebody else would keep "spare" from making the second copy
+		$BB dd if=/dev/zero of="$T/zero" bs=512 count=1 2> /dev/null
+		for s in a b; do disk_put "$1" "$(at SLOT $s)" 1 "$T/zero" "zeros: no image $s"; done
 		if [ -z "$FROM" ]; then
 			# No other disk to copy from: an empty area, which can at least hold settings and updates
 			echo "$AREA_MAGIC" | $BB dd bs=512 conv=sync of="$T/name" 2> /dev/null
@@ -862,14 +886,30 @@ disk() { # DISK
 		disk_get "$FROM" "$SETTINGS_0" $((SETTINGS_SECTORS * 2)) > "$T/set"
 		disk_put "$1" "$SETTINGS_0" $((SETTINGS_SECTORS * 2)) "$T/set" "settings, copied from $FROM"
 	fi
-	[ -n "$FROM" ] || return 0
-	for s in a b; do copy_slot "$FROM" "$1" $s; done
+	[ -n "$FROM" ] || { ! can_start "$1" || UNDONE=; return 0; }
+	for s in a b; do
+		if copy_slot "$FROM" "$1" $s; then
+			got=$(flag_get "$FROM" $s)
+		else
+			mark "$1" $s off
+			got=off
+			! own_slot "$1" $s || got=FN2+
+		fi
+		case $got in FN*) eval "w_$s=$got" ;; esac
+	done
+	# Before the disk gets its name, so that nobody takes it for complete
+	[ "$w_a$w_b" != offoff ] || [ -n "$FLASH" ] || ! can_start "$FROM" || die "no version that starts can be read from $FROM: $1 cannot start the system"
 	disk_get "$FROM" "$HEAD" 1 > "$T/name"
 	disk_put "$1" "$HEAD" 1 "$T/name" "name of the area"
 	place_made "$1"
-	for s in a b; do mark "$1" $s "$(flag_get "$FROM" $s)"; done
 	[ "$(flag_get "$FROM" keep)" != FNK+ ] || mark "$1" keep FNK+
 	changes_put "$1" "$(changes "$FROM")"
+	# Last, because "spare" takes a disk with one of them for complete
+	mark "$1" a $w_a
+	mark "$1" b $w_b
+	[ "$w_a$w_b" != offoff ] || return 0
+	UNDONE=
+	[ "$WRITE" != 1 ] || $BB rm -f $UNABLE
 }
 
 # The next start asks the flash memory first. A new version on the disks would wait there for nothing
