@@ -42,6 +42,8 @@ pub fn scan(env: &Env) -> Res<Json> {
             "detail": text("detail"),
             // A data area of ours that is not in use: nobody can see these files now
             "files": Json::Bool(s.get("files").as_bool() == Some(true)),
+            // And it is not the one of the settings in use. If that one cannot be started, the page offers to open this one
+            "other": Json::Bool(s.get("other").as_bool() == Some(true)),
             // When it stopped working (unix time). Then the mirror does without it until somebody decides
             "failed": Json::opt(s.get("failed").as_u64().filter(|t| *t > 0)),
             // It has files that the disk in use could not store, so nobody shall pull it out or erase it
@@ -182,14 +184,18 @@ pub fn create(env: &Env, token: &str, files: bool) -> Res<String> {
         if !env.is_mounted(DATA[0]) || half && !env.is_mounted(DATA[1]) {
             return Err("The disks were set up but do not open. Restart the NAS and look again.".into());
         }
-        // The page may change folders meanwhile. A command at a console has the lock already
-        let lock = if job::in_service() { env.lock().map(Some) } else { Ok(None) };
-        if let Err(e) = lock.and_then(|_lock| crate::ops::folders_again(env, matches!(mode, Mode::Safe | Mode::Big | Mode::Single))) {
-            log!("feather-ctl: the folders were not made: {e}");
-        }
-        after(env);
+        change_folders(env, |e| crate::ops::folders_again(e, matches!(mode, Mode::Safe | Mode::Big | Mode::Single)));
         Ok((String::new(), Json::Null))
     })
+}
+
+fn change_folders(env: &Env, change: impl FnOnce(&Env) -> Res<()>) {
+    // The page may change folders meanwhile. A command at a console has the lock already
+    let lock = if job::in_service() { env.lock().map(Some) } else { Ok(None) };
+    if let Err(e) = lock.and_then(|_lock| change(env)) {
+        log!("feather-ctl: the folders were not made: {e}");
+    }
+    after(env);
 }
 
 pub fn adopt(env: &Env, id: &str) -> Res<String> {
@@ -214,6 +220,7 @@ pub fn adopt(env: &Env, id: &str) -> Res<String> {
         if !env.is_mounted(DATA[0]) {
             return Err("The data on these disks could not be opened. Nothing was erased.".into());
         }
+        change_folders(env, crate::ops::folders_follow);
         Ok((String::new(), Json::Null))
     })
 }

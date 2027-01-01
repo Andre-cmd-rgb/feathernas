@@ -115,6 +115,12 @@ apart() { # place
 	if [ -n "$b" ] && ! forgotten_on "$1" "$b" && (unpack "$1" "$b" > /dev/null); then
 		names $tmp/files/etc/feather/data.conf > $tmp/theirs
 		[ ! -s $tmp/theirs ] || grep -qxF -f $tmp/theirs $tmp/ours || return 0
+		# One of two separate disks, and a new one has its place: both name the same second disk. So also ask which data area is on this very disk
+		for q in "/sys/block/${1#disk:}/${1#disk:}"*[0-9]; do
+			[ -e "$q" ] || continue
+			u=$(ask "${1#disk:}" mdadm --examine "/dev/${q##*/}" | sed -n 's/^ *Array UUID : *\([^ ]*\).*/\1/p')
+			[ -z "$u" ] || ! grep -qxF -e "$u" $tmp/theirs || grep -qxF -e "$u" $tmp/ours || return 0
+		done
 	fi
 	echo "$place_id" >> $run/settings.same
 	return 1

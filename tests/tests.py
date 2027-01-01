@@ -9588,6 +9588,51 @@ def separate_alone(s):
         hello(gone)  # the new disk does not have it, and the next case wants to read it
 
 
+@test("Two separate disks, and a new one has the place of one of them: the old one is put in again, first beside the other one and then alone. Its files can be opened")
+def separate_back(s):
+    """Both pairs name the same other disk, so the settings of the old one were replaced, and alone it was called dead"""
+    me, names, folder = f"robin%{PW}", ("First", "Second"), ("/srv/data", "/srv/data2")
+    for old in s.cases((0, 1), lambda i: f"the old one was disk {i + 1}"):
+        n = s.fresh("back")
+        n.seed_flash(s.seed())
+
+        def start(*disks):
+            if n.starts:
+                n.ssh("reboot")
+                check(n.ended(300), "no restart")
+            n.start(image=s.image, settings="flash", disks=list(disks))
+            s.up(600)
+            return owner(n)
+
+        def opens(name):
+            check(n.wait(lambda: "NT_STATUS" not in n.smb("get hello back.txt", user=me, share=name) and n.code == 0, 400, 3), f"{name}: {alerts(n)} {n.sh(LIST)} {n.sh('grep path /etc/ksmbd/ksmbd.conf')}")
+            check(open(os.path.join(n.work, "back.txt")).read() == f"hello {name}\n", f"{name}: {alerts(n)}")
+        pair, new = [s.disk(f"old{i}.img", serial=f"OLD{i}") for i in (1, 2)], s.disk("new1.img", serial="NEW1")
+        b = start(*pair)
+        set_up(n, b, "separate", ["sda", "sdb"], "ERASE")
+        for i in (0, 1):
+            b.do("share", "add", names[i], *["on=2"] * i, "robin=write")
+            n.sh(f"echo hello {names[i]} > {folder[i]}/{names[i]}/hello; chown feather-files:feather-files {folder[i]}/{names[i]}/hello; sync")
+        b.do("setup", "finish")
+        b = start(*[new if i == old else d for i, d in enumerate(pair)])
+        said = set_up(n, b, "repair", ["sdb" if old else "sda"], "ERASE")
+        check('"state": "done"' in said and json.loads(n.sh(LIST))["data"] == "ok", said)
+        b = start(*pair)
+        check("has files from before" in alerts(n) and "is gone" not in alerts(n), f"beside the other one: {alerts(n)}")
+        opens(names[1 - old])
+        b = start(*[d if i == old else None for i, d in enumerate(pair)])
+        d = json.loads(n.sh(LIST))
+        check(d["data"] == "failed" and d["disks"][0].get("other") is True, f"alone, and the page cannot know that these are other files: {d} {alerts(n)}")
+        b.do("disks", "adopt", d["disks"][0]["detail"])
+        opens(names[old])
+        if old == 1:  # it has the place of the first one now. That one comes later, and gets the other place
+            b = start(*pair)
+            d = json.loads(n.sh(LIST))
+            b.do("disks", "adopt", next(x["detail"] for x in d["disks"] if x["state"] == "feather"))
+            for name in names:
+                opens(name)
+
+
 @test("Big, and one of the disks is dead: with a new one it begins again, and the folders are there, empty, for the same people")
 def big_dead(s):
     n = s.fresh("bigdead")

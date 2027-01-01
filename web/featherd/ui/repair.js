@@ -24,7 +24,9 @@
     // Nothing can be opened, and the NAS would take the disks in the two bays as new ones: both of "Big" are needed and one is dead, or there is a new one in
     // the place of the only one. Most often a disk is only loose, so that comes first
     const ways = conf.scan.data === 'failed' && !live.volumes.length && !conf.scan.looking ? conf.scan.modes : [], bare = inside().filter(d => d.bay < 3 && !keeper(d)).map(d => d.dev);
-    if (conf.scan.data === 'failed') return ways.length > 0 && card(h('p', { class: 'soft' }, 'Push ' + (inside().filter(d => d.bay < 3).length > 1 ? 'both disks' : 'the disks') + ' in until they click, and restart the NAS. If that does not help, a disk may be dead, and what was on it is lost. Then you can begin again with the disks that are in the NAS now. Your folders come back empty, for the same people.'),
+    // Or a disk from before that was put in again: nothing of it is lost
+    const before = ways.length > 0 && inside().find(d => conf.scan.disks.some(x => x.dev === d.dev && x.other));
+    if (conf.scan.data === 'failed') return ways.length > 0 && card(before ? [h('p', { class: 'soft' }, bayName(before) + ' has files from before, and they are not in use. The NAS can open them. Nothing is erased.'), h('div', { class: 'acts' }, button('Open its files', () => adopt(conf.scan.disks.find(x => x.dev === before.dev)), 'main'))] : h('p', { class: 'soft' }, 'Push ' + (inside().filter(d => d.bay < 3).length > 1 ? 'both disks' : 'the disks') + ' in until they click, and restart the NAS. If that does not help, a disk may be dead, and what was on it is lost. Then you can begin again with the disks that are in the NAS now. Your folders come back empty, for the same people.'),
       hidden([['mirror', 'safe', 'Set up as Safe'], ['stripe', 'big', 'Set up as Big'], ['separate', 'separate', 'Set up as Separate'], ['single', 'single', 'Set up this disk']]
         .filter(([m]) => ways.includes(m) && (m === 'single') === (bare.length === 1)).map(([, mode, text]) => button(text, () => { eraser(mode, bare); }))));
     const old = fresh && conf.scan.disks.find(d => d.dev === fresh.dev && d.files);

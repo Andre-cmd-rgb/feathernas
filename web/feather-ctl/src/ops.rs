@@ -370,6 +370,25 @@ pub fn folders_again(env: &Env, one: bool) -> Res<()> {
     .map(|_| ())
 }
 
+/// Old disks were opened. One of two separate disks may lie in the other place now, so the shared folders that are on it go along. Only if nothing is
+/// at the place that they had
+pub fn folders_follow(env: &Env) -> Res<()> {
+    edit(env, |c, users| {
+        for s in shares::list(c, users) {
+            let path = s.path.trim_end_matches('/');
+            let places = [(DATA[0], DATA[1]), (DATA[1], DATA[0])];
+            let Some((rest, other)) = places.iter().find_map(|(d, o)| path.strip_prefix(d).filter(|r| r.starts_with('/')).map(|r| (r, o))) else { continue };
+            let new = format!("{other}{rest}");
+            let there = env.is_mounted(other) && fs::symlink_metadata(env.path(&new)).is_ok_and(|m| m.is_dir());
+            if there && !env.has(path) && !shares::list(c, users).iter().any(|o| o.path.trim_end_matches('/').eq_ignore_ascii_case(&new)) {
+                c.set(&s.name, "path", &new)?;
+            }
+        }
+        Ok(())
+    })
+    .map(|_| ())
+}
+
 /// Makes the folder of a new share. A folder that is already there is used as it is.
 fn folder(p: &Path, uid: u32, gid: u32) -> Res<String> {
     match fs::create_dir(p) {

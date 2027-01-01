@@ -857,7 +857,12 @@ start() {
 }
 one_gone() { # uuid of the one that is not there, md of the other one, which is in use: the message. Two separate disks do not need each other
 	d_=$(halves "$1" | head -n 1) good=$(ls "/sys/block/$2/slaves" | head -n 1)
-	good=$($lib/disk-name "${good%%[0-9]*}")
+	good=$($lib/disk-name "${good%%[0-9]*}") before=''
+	[ -n "$d_" ] || for d in $bays; do in_use "$d" || for p in $(parts "$d"); do case $(area_name "$p") in feather-data*) before=$($lib/disk-name "$d") ;; esac; done; done
+	if [ -n "$before" ]; then # a new one has taken its place, and now it is here again
+		echo "$before has files from before. It is not the disk that was used last together with ${good%% (*}, so its files are not open, and nothing on it is changed. To see them, shut the NAS down, take ${good%% (*} out and start it again. $good works, and its folders can be used as always. Do not erase either of them as long as you need its files."
+		return
+	fi
 	if [ -n "$d_" ]; then d_=$($lib/disk-name "${d_%%[0-9]*}")
 	else case $good in "Disk 1"*) d_="Disk 2" ;; "Disk 2"*) d_="Disk 1" ;; *) d_="The other disk" ;; esac; fi # somebody may have put in a new one there
 	echo "$d_ is missing or does not work. The folders on it cannot be opened. $good works, and its folders can be used as always. 1. Shut the NAS down, push ${d_%% (*} in firmly and start the NAS again. 2. If this message comes back, put a new disk in the place of ${d_%% (*}. The page Disks then offers to use it. What was only on the old one is gone. Leave ${good%% (*} in the NAS and do not erase it."
@@ -1153,7 +1158,9 @@ list() {
 		files=false # of ours, and nobody can see them now
 		[ "$state" != feather ] || in_service "$*" || files=true
 		[ "$state" != unknown ] || files=true # maybe
-		out="$out$sep{$(known "$d" identity),\"state\":\"$state\",\"detail\":\"$*\",\"files\":$files,\"failed\":${t:-0},\"keep\":$keep}"
+		other=false # not the data area of the settings in use, which could not be started. The page offers to open it if that one is gone
+		[ "$state:$files" != feather:true ] || [ "$*" = "$uuid" ] || [ "$*" = "$uuid2" ] || other=true
+		out="$out$sep{$(known "$d" identity),\"state\":\"$state\",\"detail\":\"$*\",\"files\":$files,\"other\":$other,\"failed\":${t:-0},\"keep\":$keep}"
 		sep=,
 	done
 	modes=''
@@ -1351,6 +1358,7 @@ adopt() {
 	else
 		first=$(halves "$1" | head -n 1)
 		[ -n "$first" ] || fail "No disk has this data area."
+		was='' && [ -z "$uuid" ] || was=$(cat $conf) # there were others, which could not be started
 		uuid=$1 uuid2='' text=''
 		case $(examine "/dev/$first" 'Raid Level'):$(examine "/dev/$first" 'Raid Devices') in
 		raid1:1) mode=single ;; raid1:*) mode=mirror ;; raid0:*) mode=stripe ;; *) fail "This kind of data area is not supported." ;;
@@ -1380,6 +1388,7 @@ adopt() {
 		start
 		if ! mountpoint -q /srv/data; then
 			for p in $(halves "$uuid"); do rm -f "/etc/feather/notes/settings-${p%%[0-9]*}"; done
+			[ -z "$was" ] || echo "$was" > $conf
 			fail "The data area cannot be started."
 		fi
 		[ -z "$text" ] || { mkdir -p /etc/feather/notes; echo "$text" > /etc/feather/notes/second-disk; }

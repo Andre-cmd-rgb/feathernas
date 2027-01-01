@@ -918,6 +918,37 @@ def other_files():
     n.close()
 
 
+def old_one_back():
+    """Two separate disks. The first one was away, and a new one has its place. Then the old one is put in again: both of them name the second disk, but
+    the old one still has files of its own, and alone it has to open them"""
+    both = "mode=separate\nuuid=%s\nuuid2=2:2:2:2\n"
+    n = Nas("qts", 2)
+    n.new_disk("sdc")
+    for d, name, uuid in ("sda", "feather-data", "1:1:1:1"), ("sdb", "feather-data2", "2:2:2:2"), ("sdc", "feather-data", "3:3:3:3"):
+        n.data_area(d, name, uuid)
+    n.run("load")
+    n.write("etc/feather/data.conf", both % "1:1:1:1")
+    n.owner()
+    n.set("one")
+    n.set("two")
+    time.sleep(3.1)
+    n.bays("sdc", "sdb")                                # as "disks replace" does it
+    n.restart()
+    n.write("etc/feather/data.conf", both % "3:3:3:3")
+    n.run("take", "sdc")
+    n.power(bad=["sdb"])                                # the second disk has not got them when the power fails
+    n.set("three")
+    check("the new disk has the new pair, and the second disk the old one", [b"uuid=%s\n" % x in n.blocks(d)[-1][2]["etc/feather/data.conf"] for d, x in (("sdc", b"3:3:3:3"), ("sdb", b"1:1:1:1"))], [True, True])
+    check("  the second disk gets them later: its files are in use", (n.restart(), n.set("four"), values(n, "sdc", "sdb"), n.read("run/feather/alerts/other-files-sdb")), ("loaded", 0, [b"four"] * 2, None))
+    b = n.read("dev/sda")
+    n.bays("sda", "sdb")
+    check("the old one is back: it is not written, and the page says so", (n.restart(), n.run("save"), n.set("five"), n.read("dev/sda") == b, "has settings and files of its own" in n.text("run/feather/alerts/other-files-sda"), values(n, "sdb")),
+          ("loaded", 0, 0, True, True, [b"five"]))
+    n.bays("sda")
+    check("  alone it opens its files", (n.restart(), n.text("etc/feather/data.conf") + "\n"), ("loaded", both % "1:1:1:1"))
+    n.close()
+
+
 def few_requests():
     """A dying disk takes long for each request. So a block is one request, and "save" asks for it once"""
     n = ready("qts", 2)
@@ -1399,7 +1430,7 @@ if __name__ == "__main__":
         os.setgid(65534)
         os.setuid(65534)
     began = time.time()
-    parts = [f for f in (long_away, cuts, forget, undone, one_place_has_not, address_on_trial, not_ready, read_errors, half_in_use, other_files, few_requests, comes_late, swapped, held, unread, ended, choice, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased, too_large, slow_answers) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
+    parts = [f for f in (long_away, cuts, forget, undone, one_place_has_not, address_on_trial, not_ready, read_errors, half_in_use, other_files, old_one_back, few_requests, comes_late, swapped, held, unread, ended, choice, settled, facts, two_disks, cut_slot, newer_version, where_it_looks, newest, lost, refused, no_area, erased, too_large, slow_answers) if f.__name__ in sys.argv[1:] or not sys.argv[1:]]
     assert parts, "no such part"
     with ThreadPoolExecutor(3) as p:            # each works in folders of its own
         list(p.map(lambda f: f(), parts))

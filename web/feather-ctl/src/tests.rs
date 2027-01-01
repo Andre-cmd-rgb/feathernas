@@ -1527,7 +1527,7 @@ mod with_programs {
     const DISKS: &str = r#"case $1 in
         list) echo '{"data":"'$(cat $R/data)'","mode":"'$(cat $R/mode)'","modes":["mirror","stripe","single"],"looking":'$(cat $R/looking)',"disks":[
             {"name":"sda","model":"ST1000VX000","serial":"'$(cat $R/serial)'","bytes":1,"state":"foreign","detail":"QNAP mirror"},
-            {"name":"sdb","model":"ST1000VX000","serial":"S2","bytes":1,"state":"'$(cat $R/sdb)'","detail":"","files":'$(cat $R/files 2> /dev/null || echo false)'}]}';;
+            {"name":"sdb","model":"ST1000VX000","serial":"S2","bytes":1,"state":"'$(cat $R/sdb)'","detail":"","files":'$(cat $R/files 2> /dev/null || echo false)',"other":'$(cat $R/files 2> /dev/null || echo false)'}]}';;
         status) cat $R/status 2> /dev/null;;
         *) echo "$@" >> $R/calls;;
         esac"#;
@@ -1558,6 +1558,11 @@ mod with_programs {
         assert!(t.run("disks|plan|safe|sda|sdb", "").is_ok(), "both are there");
         t.put("/looking", "false");
         assert_eq!(published(&t), Some(false));
+        // An old disk with files of its own, and the one in use is gone: the page has to know it, or it would call its files lost
+        t.put("/files", "true");
+        published(&t);
+        let scan = Json::parse(&t.read("/run/feather/disks.json")).unwrap();
+        assert!(["files", "other"].iter().all(|k| scan.get("disks").items()[1].get(k).as_bool() == Some(true) && scan.get("disks").items()[0].get(k).as_bool() == Some(false)));
         let k = token(&t, "disks|plan|single|sda");
         t.put("/looking", "true");
         assert!(t.run(&format!("disks|create|{k}|ERASE"), "\n").is_err(), "also at the last moment");
@@ -1761,6 +1766,38 @@ mod with_programs {
             t.tool("/usr/lib/feather/disks", &format!("case $1 in list) echo '{{\"data\":\"ok\",\"mode\":\"{mode}\",\"disks\":[{{\"name\":\"sda\",\"state\":\"feather\",\"detail\":\"12ab:34cd\"}}]}}';; esac"));
             assert_eq!(t.run("disks|adopt|12ab:34cd", "").is_ok(), may, "{mode}");
         }
+    }
+
+    /// Of two separate disks, the second one is opened alone, and the first one comes back later. Each has the place of the other one then
+    #[test]
+    fn folders_go_along_with_their_disk() {
+        let t = with_disks("along");
+        let both = format!("{MOUNTED}21 1 9:1 / /srv/data2 rw,noatime - ext4 /dev/md1 rw\n");
+        t.put("/proc/self/mountinfo", &both);
+        fs::create_dir_all(t.0.path("/srv/data2")).unwrap();
+        for s in ["Photos", "Kept", "Music|on=2", "Gone|on=2"] {
+            t.run(&format!("share|add|{s}|anna=write"), "").unwrap();
+        }
+        let path = |name: &str| t.conf().split(&format!("[{name}]")).nth(1).and_then(|s| s.lines().find_map(|l| l.trim().strip_prefix("path = ")).map(str::to_string)).unwrap();
+        let disks = |data: &str| t.tool("/usr/lib/feather/disks", &format!("case $1 in list) echo '{{\"data\":\"{data}\",\"mode\":\"single\",\"disks\":[{{\"name\":\"sda\",\"state\":\"feather\",\"detail\":\"12ab:34cd\"}}]}}';; esac"));
+        let has = |place: &str, names: &[&str]| {
+            let _ = fs::remove_dir_all(t.0.path(place));
+            names.iter().for_each(|n| fs::create_dir_all(t.0.path(&format!("{place}/{n}"))).unwrap());
+        };
+        has("/srv/data", &["Music"]);
+        has("/srv/data2", &[]);
+        t.put("/proc/self/mountinfo", MOUNTED);
+        disks("failed");
+        t.run("disks|adopt|12ab:34cd", "").unwrap();
+        let now = || ["Photos", "Kept", "Music", "Gone"].map(|n| path(n).replace("/srv/", ""));
+        assert_eq!(now(), ["data/Photos", "data/Kept", "data/Music", "data2/Gone"]);
+        // The other one. "Kept" is on both, and nobody moves what is there
+        has("/srv/data", &["Music", "Kept"]);
+        has("/srv/data2", &["Photos", "Kept", "Music"]);
+        t.put("/proc/self/mountinfo", &both);
+        disks("ok");
+        t.run("disks|adopt|12ab:34cd", "").unwrap();
+        assert_eq!(now(), ["data2/Photos", "data/Kept", "data/Music", "data2/Gone"]);
     }
 
     #[test]

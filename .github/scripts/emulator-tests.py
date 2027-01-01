@@ -266,6 +266,7 @@ TESTS = {
     "separate_pulled": (211, "disks watch shares"),
     "separate_dying": (624, "disks watch board settings", 3),
     "separate_alone": (600, "disks watch shares web settings", 2),
+    "separate_back": (1100, "disks watch shares web settings", 2),
     "big_dead": (480, "disks watch shares web settings"),
     "same_on_both": (72, "disks watch shares"),
     "watch_logic": (49, "watch disks"),

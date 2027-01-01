@@ -112,6 +112,9 @@ async function test() {
 		const [word, , pw] = all('dialog input'); type(word, 'ERASE'); type(pw, 'secret secret'); sent.length = 0; by('Erase').click(); await wait(200); ok(!sent.length && $('dialog'), 'one word is not enough', sent);
 		type(word, 'ERASE MY FILES'); by('Erase').click(); await wait(500); ok(sent.join() === 'disks create T ERASE MY FILES | secret secret' && !$('dialog'), 'then it begins', [sent, $('dialog')?.innerText]);
 		nas.state.scan = state(['single'], [both[1]]); await news({ disks: [both[1]] }); await wait(300); $('details summary').click(); await wait(100); sent.length = 0; by('Set up this disk').click(); await wait(300); ok(all('details button').length === 1 && sent.join() === 'disks plan single sdb', 'one disk is set up alone', sent); closeAll();
+		// An old disk that a new one had replaced, alone in the NAS: its files are not lost
+		nas.state.scan = state(['single'], [both[0]]); nas.state.scan.disks[0].other = true; await news({ disks: [both[0]] }); await wait(300); ok(!/what was on it is lost/.test(main()) && by('Open its files')?.matches('.main'), 'a disk with files from before is opened, not called lost', main());
+		sent.length = 0; by('Open its files')?.click(); await wait(200); ok(sent.join() === 'disks adopt x', 'by one press', sent);
 		nas.says = says; nas.live.arrays = array; nas.live.volumes = volumes; nas.state.scan = scan; await news({ disks: both }); await wait(300);
 	});
 	await one('people', async () => {
