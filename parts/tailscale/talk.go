@@ -39,7 +39,7 @@ type start struct {
 var (
 	errNotUnderstood = errors.New("not understood")
 	goodName         = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
-	goodKey          = regexp.MustCompile(`^[!-~]{1,128}$`)
+	goodKey          = regexp.MustCompile(`^[!-~]{1,200}$`)
 )
 
 // understand reads one line. Whatever is not exactly as agreed is an error, and then the program ends: both sides come from the same
@@ -59,17 +59,23 @@ func understand(line []byte) (order, error) {
 		return order{}, errNotUnderstood
 	}
 	if s := o.Start; s != nil {
-		if !goodName.MatchString(s.Name) || s.Port == 0 || s.State == nil || !goodServer(s.Server) {
+		if !goodName.MatchString(s.Name) || s.Port == 0 || !goodState(s.State) || !goodServer(s.Server) {
 			return order{}, errNotUnderstood
-		}
-		for k, v := range s.State {
-			if !goodKey.MatchString(k) || v == nil {
-				return order{}, errNotUnderstood
-			}
 		}
 		s.Server = strings.TrimSuffix(s.Server, "/")
 	}
 	return o, nil
+}
+
+// goodState: what both sides take, see is_state() in web/feather-ctl/src/tailscale/talk.rs. The supervisor ends a program that sends anything else
+func goodState(state map[string][]byte) bool {
+	for k, v := range state {
+		if !goodKey.MatchString(k) || v == nil {
+			return false
+		}
+	}
+	b, err := encode(state)
+	return err == nil && state != nil && len(state) <= 100 && len(b)-1 <= mostState // without the end of the line
 }
 
 func goodServer(s string) bool {

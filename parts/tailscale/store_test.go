@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -99,5 +100,8 @@ func TestStoreTooLarge(t *testing.T) {
 	}
 	if s.WriteState("a", make([]byte, mostState/2)) != nil || s.lost() {
 		t.Error("does not recover")
+	}
+	if s.WriteState(ipn.StateKey(strings.Repeat("k", 201)), []byte("1")) == nil || len(*said) != 1 {
+		t.Error("sent a name that the supervisor does not take")
 	}
 }

@@ -65,7 +65,7 @@ test)
 	;;
 modules) linked ;;
 fetch)
-	go mod download all
+	linked > /dev/null # not "go mod download all": that also fetches what nobody needs, and writes into go.sum
 	fetch "https://go.dev/dl/go$GO.src.tar.gz" "go$GO.src.tar.gz" "$GO_SRC_SHA256"
 	fetch "https://curl.se/ca/cacert-$CACERT.pem" "cacert-$CACERT.pem" "$CACERT_SHA256"
 	;;

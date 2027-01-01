@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -12,10 +13,21 @@ import (
 
 func TestUnderstand(t *testing.T) {
 	first := func(s string) string { return `{"start":{` + s + `}}` }
+	keys := func(n int) string { // so many
+		var all []string
+		for i := range n {
+			all = append(all, fmt.Sprintf(`"k%d":""`, i))
+		}
+		return strings.Join(all, ",")
+	}
 	for _, good := range []string{
 		first(`"name":"nas","server":"","port":41641,"state":{}`),
 		first(`"name":"My-NAS-2","server":"https://head.example.org/","port":1,"state":{"_machinekey":"cHJpdmtleTo=","profile-1a2b":""}`),
 		first(`"name":"n","server":"http://192.0.2.7:8080","port":65535,"state":{}`),
+		// The longest name that the NAS allows, see host() in web/common/src/names.rs
+		first(`"name":"my-nas-in-home1","server":"","port":41641,"state":{}`),
+		first(`"name":"nas","server":"","port":41641,"state":{"` + strings.Repeat("k", 200) + `":"YQ=="}`),
+		first(`"name":"nas","server":"","port":41641,"state":{` + keys(100) + `}`),
 		`{"stored":1}`, `{"stored":18446744073709551615,"error":"no space"}`, `{"do":"login"}`, ` { "do" : "logout" } `,
 	} {
 		if _, err := understand([]byte(good)); err != nil {
@@ -39,6 +51,9 @@ func TestUnderstand(t *testing.T) {
 		first(`"name":"nas","server":"","port":41641,"state":{"k":"YQ"}`),
 		first(`"name":"nas","server":"","port":41641,"state":{"":"YQ=="}`),
 		first(`"name":"nas","server":"","port":41641,"state":{"a b":"YQ=="}`),
+		first(`"name":"nas","server":"","port":41641,"state":{"` + strings.Repeat("k", 201) + `":"YQ=="}`),
+		first(`"name":"nas","server":"","port":41641,"state":{` + keys(101) + `}`),
+		first(`"name":"nas","server":"","port":41641,"state":{"k":"` + strings.Repeat("YWFh", mostState/4) + `"}`),
 		first(`"name":"nas","server":"","port":41641,"state":{},"more":1`),
 		first(`"name":"nas","server":"head.example.org","port":41641,"state":{}`),
 		first(`"name":"nas","server":"ftp://head.example.org","port":41641,"state":{}`),

@@ -78,8 +78,8 @@ func (s *store) save() error {
 		s.waiting = false
 		s.mu.Unlock()
 	}()
-	if b, err := encode(line.State); err != nil || len(b) > mostState {
-		return errors.New("the state is too large")
+	if !goodState(line.State) {
+		return errors.New("the state is too large, or has an odd name in it")
 	}
 	if err := s.say(line); err != nil {
 		return err

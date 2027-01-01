@@ -9,9 +9,9 @@ of a key, a server that is gone, signing out. As root, in network namespaces of 
 import base64, ctypes, errno, fcntl, json, os, re, resource, select, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.request
 
 HERE, NAS = "10.77.0.1", "10.77.0.2"
-MEMORY = 1 << 30  # of addresses, as the supervisor allows it
 UID = 905
 ARM, X86_64 = 40, 62
+FILES, THREADS, MEMORY = 256, 64, 128 << 20  # as `World` in web/feather-ctl/src/tailscale/mod.rs
 
 
 # ---- The program's place, as `World` in web/common/src/kernel.rs makes it. Runs in a process of its own and becomes the program
@@ -27,7 +27,8 @@ def become(root, flags):
     machine = struct.unpack("<H", open(root + "/bin/tailscale", "rb").read(20)[18:])[0]
     limit = lambda what, n: resource.setrlimit(what, (n, n))
     limit(resource.RLIMIT_CORE, 0)
-    limit(resource.RLIMIT_NOFILE, 512)
+    limit(resource.RLIMIT_NOFILE, FILES)
+    os.setpriority(os.PRIO_PROCESS, 0, 10)
     os.chroot(root)
     os.chdir("/")
     os.setgroups([UID])
@@ -35,8 +36,8 @@ def become(root, flags):
     os.setuid(UID)
     libc = ctypes.CDLL(None, use_errno=True)
     if machine != ARM:  # QEMU itself takes more
-        limit(resource.RLIMIT_AS, MEMORY)
-    limit(resource.RLIMIT_NPROC, 32)
+        limit(resource.RLIMIT_DATA, MEMORY)
+    limit(resource.RLIMIT_NPROC, THREADS)
     assert libc.prctl(38, 1, 0, 0, 0) == 0  # PR_SET_NO_NEW_PRIVS
     if machine == X86_64:
         # REFUSED_WORLD of kernel.rs, with the numbers of x86-64
@@ -48,7 +49,7 @@ def become(root, flags):
         text = ctypes.create_string_buffer(b"".join(p))
         prog = struct.pack("HxxxxxxQ", len(p), ctypes.addressof(text))
         assert libc.prctl(22, 2, prog, 0, 0) == 0, os.strerror(ctypes.get_errno())
-    env = {"SSL_CERT_FILE": "/etc/ssl/cert.pem", "GOGC": os.environ.get("GOGC", "50"), "GOMEMLIMIT": os.environ.get("GOMEMLIMIT", "48MiB")}
+    env = {"SSL_CERT_FILE": "/etc/ssl/cert.pem", "GOGC": os.environ.get("GOGC", "100"), "GOMEMLIMIT": os.environ.get("GOMEMLIMIT", "64MiB")}
     if machine == ARM:
         os.execve("/bin/qemu-arm", ["qemu-arm", "-cpu", "arm926", "/bin/tailscale"], env)
     os.execve("/bin/tailscale", ["tailscale"], env)
@@ -208,21 +209,22 @@ class Test:
         self.now = Program(self, state, **o)
         return self.now
 
-    def traffic(self, seconds=30):
+    def traffic(self, seconds=30, size=300000):
         """Bytes through the tailnet to the NAS and back"""
         port = self.ask("forward", name="nas", port=445)["port"]
-        data = os.urandom(300000)
+        data = os.urandom(size)
 
         def once():
             with socket.create_connection(("127.0.0.1", port), 10) as c:
+                c.settimeout(max(10, size >> 18))  # sendall() takes it for all of it
                 threading.Thread(target=lambda: (c.sendall(data), c.shutdown(socket.SHUT_WR)), daemon=True).start()
-                got = b""
+                got = []
                 try:
                     while b := c.recv(65536):
-                        got += b
+                        got.append(b)
                 except OSError:
                     return False
-                return got == data
+                return b"".join(got) == data
         until("traffic through the tailnet", once, seconds)
 
 
@@ -491,15 +493,16 @@ def nonsense(t):
 
 
 def memory(t):
-    """not a test: what it needs"""
-    p = t.start(kept["state"])
-    p.wait("connected", f=lambda s: s["online"])
-    for _ in range(20):
-        t.traffic()
-    pid = p.p.pid
-    s = dict(l.split(":\t", 1) for l in open(f"/proc/{pid}/status").read().splitlines() if ":\t" in l)
-    print("   ", {k: s[k].strip() for k in ("VmPeak", "VmHWM", "VmRSS", "RssAnon", "RssFile", "Threads")}, "files:", len(os.listdir(f"/proc/{pid}/fd")))
-    assert s["Uid"].split() == [str(UID)] * 4 and int(s["CapPrm"], 16) == 0 and s["Seccomp"].strip() in ("0", "2"), s
+    """not a test: what it needs, first when little happens, then with much traffic, both kinds of interface"""
+    for flags in ("0x5001", "0x1001"):
+        p = t.start(kept["state"], flags=flags)
+        p.wait("connected", f=lambda s: s["online"])
+        for size in (300000, 20 << 20):
+            t.traffic(300, size)
+            s = dict(l.split(":\t", 1) for l in open(f"/proc/{p.p.pid}/status").read().splitlines() if ":\t" in l)
+            print("   ", flags, size, {k: s[k].strip() for k in ("VmPeak", "VmData", "VmHWM", "VmRSS", "RssAnon", "RssFile", "Threads")}, "files:", len(os.listdir(f"/proc/{p.p.pid}/fd")), flush=True)
+        assert s["Uid"].split() == [str(UID)] * 4 and int(s["CapPrm"], 16) == 0 and s["Seccomp"].strip() in ("0", "2"), s
+        p.end()
 
 
 ALL = [sign_in, restart, no_offload, heartbeat, renew, unfinished, expiry, removed, server_gone, server_gone_at_start, network_gone, memory, sign_out, new_link, approval, slow_store, nonsense]
@@ -554,4 +557,5 @@ if __name__ == "__main__":
     elif "WALKS" not in os.environ:
         os.execvpe("unshare", ["unshare", "-n", "-m", "-p", "--fork", "--mount-proc", "--kill-child", sys.executable, __file__, *sys.argv[1:]], {**os.environ, "WALKS": "yes"})
     else:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # the first process of a room would not listen to it
         main(sys.argv[1], sys.argv[2], sys.argv[3:])
