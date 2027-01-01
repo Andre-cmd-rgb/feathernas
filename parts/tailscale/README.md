@@ -84,8 +84,8 @@ What the supervisor gives to it (`World` in `web/feather-ctl/src/tailscale/mod.r
 ## Tests
 ```
 bash parts/tailscale/build.sh test                       # the unit tests
-bash tests/twin/build.sh part tailscale DIR              # DIR/tailscale.tar.xz for a PC with 32 bits, and DIR/tailscale-world
-python3 parts/tailscale/walk.py DIR/tailscale.tar.xz DIR/tailscale-world [NAME...]   # as root, 9 minutes for all
+bash tests/twin/build.sh part tailscale DIR              # DIR/tailscale.tar.xz for a PC with 32 bits, and DIR/tailscale-world-x86_64
+python3 parts/tailscale/walk.py DIR/tailscale.tar.xz DIR/tailscale-world-x86_64 [NAME...]   # as root, 9 minutes for all
 ```
 `walk.py` plays the supervisor against the real program, with the same walls around it as on the NAS, except that the filter of system calls is only there
 with a program for 64 bits (`GOARCH=amd64 bash parts/tailscale/build.sh`, then `pack.sh`). It uses network namespaces and changes nothing on the computer.
@@ -94,6 +94,7 @@ with a program for 64 bits (`GOARCH=amd64 bash parts/tailscale/build.sh`, then `
 
 **`tailscale-world`** is a tailnet on one computer: a control server and a relay, both from Tailscale's own tests, and another device, called `phone`. The emulated NAS finds
 the computer at 10.0.2.2, the device `phone` finds it at 127.0.0.1, and both have to use the same relay. So the control server tells each of them another address of it.
+It is built twice, for PCs (`-x86_64`) and for computers with ARM (`-aarch64`): GitHub runs the emulator on those.
 ```
 tailscale-world [-listen 127.0.0.1] [-nas 10.0.2.2] [-relay] [-log]
 ```

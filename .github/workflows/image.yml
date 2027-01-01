@@ -614,7 +614,7 @@ jobs:
       # Without a release "build" has made it, and it lies beside the part
       - name: The tailnet of its tests
         if: ${{ inputs.offered && matrix.part == 'tailscale' }}
-        run: bash parts/tailscale/build.sh world && cp "$OUT/tailscale-world" part/
+        run: bash parts/tailscale/build.sh world && cp "$OUT"/tailscale-world-* part/
       # Also if it was fetched, so that it stays there as long as somebody uses it
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

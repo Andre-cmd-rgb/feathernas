@@ -4479,7 +4479,7 @@ def downloads_many(s):
 class Tailnet:
     """A made-up tailnet on this computer: a server, a relay, and the device "phone", from which somebody comes to the NAS. See parts/tailscale/README.md"""
     def __init__(self, s):
-        program = os.path.join(os.path.dirname(os.environ["TAILSCALE_IMAGE"]), "tailscale-world")
+        program = os.path.join(os.path.dirname(os.environ["TAILSCALE_IMAGE"]), f"tailscale-world-{os.uname().machine}")
         os.chmod(program, 0o755)  # what comes from another job of GitHub has lost it
         self.p = subprocess.Popen([program, "-listen", "127.0.0.1", "-nas", "10.0.2.2"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ, TMPDIR=s.work))
         j = json.loads(self.p.stdout.readline())

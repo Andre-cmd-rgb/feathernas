@@ -34,7 +34,7 @@ A few tests only run if you ask for them with a variable:
 |---|---|
 | `OTHER_IMAGE=FILE` | another version of the emulator image, to update to it and back |
 | `TORRENTS_IMAGE=FILE` | the part for Downloads, see [Parts](../docs/releases.md#parts). `bash .github/scripts/parts.sh build torrents FOLDER` makes `FOLDER/torrents.tar.xz` |
-| `TAILSCALE_IMAGE=FILE` | the same for Tailscale, `FOLDER/tailscale.tar.xz`. `tailscale-world` beside it is the other end: a made-up Tailscale server with devices, so nothing is asked on the internet |
+| `TAILSCALE_IMAGE=FILE` | the same for Tailscale, `FOLDER/tailscale.tar.xz`. `tailscale-world-x86_64` beside it, or `-aarch64` on a computer with ARM, is the other end: a made-up Tailscale server with devices, so nothing is asked on the internet |
 | `OLD_IMAGE=FILE` | an emulator image of version 2026.12.24.4, for the change to settings that know their NAS |
 | `IDLE_MINUTES=N` | how long nobody may touch the sleeping disks (30) |
 
