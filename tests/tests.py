@@ -6777,7 +6777,8 @@ def partner_notes(s):
     s.boot([s.a, new])
     s.up()
     check(n.wait(lambda: "has only a part of your files" in alerts(n), 60, 3) and s.status()["missing"] == 1, f"it must ask: {s.status()} {alerts(n)}")
-    n.sh("/usr/lib/feather/disks replace sdb", seconds=300)
+    # Slowly again: the limits did not outlive the power cut. On a quick computer this small disk would be filled before "replace" has ended
+    n.sh(SLOW_FILLING + "; /usr/lib/feather/disks replace sdb", seconds=300)
     check(n.wait(lambda: s.status()["action"] == "recover" and "mirror:" not in alerts(n), 60, 2) and belong(s.a, new), f"and \"Replace\" must work: {s.status()} {alerts(n)}")
     # The old one is put in by mistake while the new one is out. It is left alone, and that ends nothing: the new one is taken back by itself
     n.sh("echo 200000 > /proc/sys/dev/raid/speed_limit_max")
