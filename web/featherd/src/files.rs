@@ -926,6 +926,8 @@ impl App {
                 o.write_all(end(r, undo, "deleted").as_bytes())
             }
             Work::Undo { id, sure } => {
+                // Who lost the connection and presses again waits for this one
+                let _on = self.kept.undo.start(id.clone());
                 let (r, rest) = put_back(store, me, &self.kept.undo.take(&id), sure, o, &mut due);
                 let undo = self.kept.undo.add(&id, rest).then_some(&id[..]);
                 o.write_all(end(Ok(r), undo, "put back").as_bytes())

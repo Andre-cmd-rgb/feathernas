@@ -9,6 +9,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **A long upload goes on when you look at another tab.** If one file took more than an hour, the page was signed out meanwhile, and the files after it were not uploaded.
 - **A zip of a large folder arrives.** It broke off without a word if the page may not open a folder in it, if a file in it was being written, or with some
   200,000 files and more. Now it is complete, and a text in it names what is missing or was changed meanwhile.
+- **"Try again" after an Undo that lost the connection** works. The page said "It is too late to undo this", although the Undo was still running.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.

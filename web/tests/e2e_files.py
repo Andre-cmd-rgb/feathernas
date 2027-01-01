@@ -475,6 +475,16 @@ s.close()
 r = last(ask("undo", id=mine))
 n = len(os.listdir(on_disk("lots")))
 ok(r["ok"] and n == 30000 and not os.path.exists(on_disk("Recycle bin", "lots")), "Undo after Cancel brings everything back", (r, n))
+# The connection is lost in the middle of an Undo, and the page asks again
+mine = last(ask("del", "lots", names=[str(i) for i in range(4000)], how="bin"))["undo"]
+s, body = connect(), f"do=undo&id={mine}".encode()
+s.sendall(head("POST", "/api/files", len(body)) + body)
+end = time.time() + 30
+while (n := len(os.listdir(on_disk("lots")))) == 26000 and time.time() < end:
+    time.sleep(0.01)
+s.close()
+r = last(ask("undo", id=mine))
+ok(26000 < n and r["ok"] and len(os.listdir(on_disk("lots"))) == 30000, "a second Undo waits for the first one", (n, r, len(os.listdir(on_disk("lots")))))
 ask("del", names=["lots", "three"], how="gone")
 ask("del", "2026", names=["a.txt"], how="bin")
 ok(last(binned("back", ["2026", "a.txt"]))["ok"] and os.path.exists(on_disk("2026", "a.txt")), "back from the bin by hand", tree())
