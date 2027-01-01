@@ -60,7 +60,7 @@ async function test() {
 	});
 	await one('button', async () => {
 		await first(); await login('robin', 'long-enough'); ok(h1() === 'Press the button on the NAS', 'then the button', h1());
-		by('Use a setup code instead').click(); type(input('Setup code'), 'abcd-efgh-jkmn-pqrs'); by('Go on').click(); await wait(200); ok(/not right/.test(wrong()), 'a wrong setup code', wrong());
+		by('Use a setup code instead').click(); ok(/log in by SSH\. Run there: feather-ctl admin code/.test($('main').innerText), 'where the setup code is from, and for whom', $('main').innerText); type(input('Setup code'), 'abcd-efgh-jkmn-pqrs'); by('Go on').click(); await wait(200); ok(/not right/.test(wrong()), 'a wrong setup code', wrong());
 		button = 'yours'; await wait(2600); ok(h1() === 'Name your NAS' && claims.at(-1).code === '', 'the button counts, whatever stands in the field for the code', [h1(), claims]);
 	});
 	await one('lost claim', async () => {

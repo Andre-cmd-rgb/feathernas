@@ -2771,7 +2771,7 @@ function stepYou() {
     waiting = t => { if (err.textContent !== t) err.textContent = t; };
     const other = button('Use a setup code instead', () => {
       other.remove();
-      code = field('Setup code', { maxlength: 24, required: true }, 'On the NAS, run: feather-ctl admin code');
+      code = field('Setup code', { maxlength: 24, required: true }, 'Only for those who can log in by SSH. Run there: feather-ctl admin code');
       withCode.append(form(code, h('div', { class: 'acts' }, submit('Go on')), async () => { try { return await claim(code.input.value); } catch { return SILENT; } }));
       code.input.focus();
     }, 'quiet');
