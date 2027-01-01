@@ -14,6 +14,7 @@ fail() { echo "$*" >&2; exit 1; }
 kind=$(cat "/usr/lib/feather/parts/$name" 2> /dev/null)
 case $name in
 torrents) most=8388608 room=20M ;;
+tailscale) most=8388608 room=24M ;;
 *) sed -n '2,8s/^# *//p' "$0" >&2; exit 2 ;;
 esac
 dir=$run/part/$name

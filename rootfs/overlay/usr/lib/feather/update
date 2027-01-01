@@ -131,6 +131,15 @@ install)
 	if grep -qs "^on *= *yes" /etc/feather/torrents.conf && [ -z "${2:-}" ]; then
 		/usr/lib/feather/part get torrents || echo "The new program for the downloads could not be loaded. After the restart they wait until that works." >&2
 	fi
+	# The same for Tailscale, and more than once: the owner may be far away, and this is the way to the NAS
+	if grep -qs "^on *= *yes" /etc/feather/tailscale.conf && [ -z "${2:-}" ]; then
+		i=1
+		until /usr/lib/feather/part get tailscale; do
+			[ $i -lt 3 ] || { echo "The new program for Tailscale could not be loaded. After the restart the NAS tries it until that works, and nobody reaches it from outside before." >&2; break; }
+			sleep $((i * 10))
+			i=$((i + 1))
+		done
+	fi
 	echo "$version is ready. It starts at the next restart."
 	;;
 status)

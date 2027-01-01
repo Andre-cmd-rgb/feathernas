@@ -9,7 +9,7 @@ supervision, shell), musl. No systemd, no apt, no smartctl, no D-Bus.
 
 | What | Where |
 |---|---|
-| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl files web watch cron log torrents vpn` |
+| Services | `/etc/sv/<name>/run`, supervised. `/usr/bin/sv restart ksmbd`. Names: `board net time ssh ksmbd discover mdns ctl files web watch cron log torrents vpn tailscale` |
 | `web` | runs `/usr/bin/featherd` as **root**; it binds port 80 and becomes user `feather` itself |
 | `ctl` | runs `/usr/lib/feather/feather-ctl serve` as root |
 | `files` | runs `/usr/lib/feather/feather-ctl files` as **root**; it opens `/run/feather/files.sock` and becomes user `feather-files` itself, with the group `feather-owner` if the image has it. Holds nothing open on the disks while nobody uses the file list. Starts `feather-ctl marks`, a small process that only notes who has deleted something. `feather-ctl files ping` (root) asks it for an answer: exit 0, or 1 after at most 10 s and a sentence. Wakes no disk; if it fails, `sv restart files`. While a disk is silent, a deletion can end with an error on the page, and files can be in the bin all the same, some of them without an Undo. Nothing is lost. `feather-ctl tidy` (root) does the daily tidying of the recycle bins at once, for tests |
@@ -445,6 +445,35 @@ The design and its reasons: [docs/vpn.md](../docs/vpn.md). All of it is in `web/
 | Users | `feather-torrents` (902): the torrent program and nobody else. `feather-vpn` (903): `ask` |
 | Firewall | set `tunnel` in `table ip feather`: server, its port, our port. Set `partners`: the port for callers from outside, only without VPN. `table ip torrents`: only without VPN |
 
+## Tailscale
+Reaches the page and the folders from anywhere. Off until somebody switches it on, and while it is off nothing of it runs or is loaded. Its
+program is a part of its own, as Transmission: see "Parts" above. All the rest is in `web/feather-ctl/src/tailscale`.
+
+| What | Where |
+|---|---|
+| `tailscale` | runs `/usr/lib/feather/feather-ctl tailscale run` as root. Off: takes away what is left, and sleeps. On: waits for clock and disks, gets the part, makes the device, loads the firewall, starts the program and stays with it. May be restarted at any time: the program and the device end with it. If anything fails it tries again, later each time, at most after 10 minutes, without an end: the owner may be far away |
+| Settings | `/etc/feather/tailscale.conf` (0600): `on = yes\|no`, `server = URL` (only if it is not Tailscale's own). Changed with `feather-ctl tailscale on\|off\|login\|out\|server` |
+| Who the NAS is | `/etc/feather/tailscale.state` (0600, a setting): JSON, `state` from the program, `of` = the mark of this NAS, `server` = where it is valid. **Whoever has it is the NAS in that tailnet.** On another NAS it is not used. Stored before the program goes on, 8 times at once and then once in 15 minutes at most |
+| How it is | `/run/feather/tailscale.json` (0640, group `feather`): `{"on":false}`, or `on`, `state` (`loading`, `waiting`, `starting`, `login`, `approval`, `connected`, `expired`, `failed`), `text` (a whole sentence, or empty), `url` (the link to sign in), `address`, `name`, `account`, `expires` (unix time or 0), `online`, `server`. **The link lets anybody take the NAS into their tailnet**, so nobody else may read it |
+| `/run/feather/tailscale.sock` | only for root: `feather-ctl` asks the service for `login`, `out` or `again` |
+| The device | `tailscale0`, a TUN device with the MTU 1280, `IFF_NO_PI` and `IFF_VNET_HDR`. It has one address as /32, and the way to 100.64.0.0/10. The port for the encrypted packets is UDP 41641 |
+| The world of the program | `/run/feather/part/tailscale/world`: chroot, user `feather-tailscale` (905), no rights, no sockets but the usual ones, a list of calls that it may not use. It can write nowhere. Before each start the service writes `etc/resolv.conf` there, and again when the router names other name servers. Open files: 3 = the device, 4 = the line to the service, 2 = messages, which get into the log without addresses, names and links, and only some each minute |
+| Its limits | 128 MB of memory that it can write (the addresses do not count, Go reserves 512 MB of them), 64 threads, 256 files |
+| Firewall | `table ip tailscale`, only while it is on. In `table ip feather` only what is without effect while there is no `tailscale0`, and the set `tailscale` with the UDP port |
+
+- **From the tailnet** only TCP 22, 80, 445 and a ping get in, only from 100.64.0.0/10, and only to our address there. Nothing in the NAS can open a
+  connection into the tailnet. The program itself reaches the internet, and at home only the name servers, a control server of your own, and other devices
+  by UDP from its port.
+- **Nothing that the program says is believed.** An address outside of 100.64.0.0/10, a link to somewhere else, a strange name: left out. A line that nobody
+  understands, too many lines, or 120 seconds without one: the program is ended and started again.
+- **If the network at home uses 100.64.0.0/10 itself,** for the NAS or its name server, Tailscale stays off and says so: its way would cut the NAS off.
+- **`tailscale out`** tells the server, for at most 20 seconds, and forgets who the NAS was in any case. `tailscale off` keeps it.
+- **After five presses of the button** on a new NAS both files are as they were before that login, so normally gone: somebody else may have taken the NAS into
+  a network of theirs.
+- **The file server** needs nothing: ksmbd listens on each interface that comes up, and stops when it goes.
+
+`tests/test_tailscale.py` plays the program, with a real device, real packets and the real firewall.
+
 ## Status files
 | File | Content |
 |---|---|
@@ -456,7 +485,7 @@ The design and its reasons: [docs/vpn.md](../docs/vpn.md). All of it is in `web/
 | `/run/feather/notes/one-disk`, `spare` | the NAS has started with one disk of a mirror, and when that was last used; the second copy of the system on the disks is damaged (from `boot-ctl spare`) |
 | `/run/feather/notes/passwords` | 50 wrong passwords for the shared folders within about an hour, and the last name (from `ksmbd.mountd`) |
 | `/run/feather/clock-at-start` | what the clock said before the network was there, and the seconds since the start. For `clock.rs` of `feather-ctl`, which keeps `/etc/feather/clock-steady`: since when the clock has run evenly. The recycle bins need 30 days |
-| `/etc/feather/claimed` | the first login is new: for how long, and accounts, access and small settings from before it, which five presses of the button put back. Gone after an hour of running. Only for root. If that could not be finished, there is `/run/feather/alerts/start-over`, and the next login does it again. If there is no such file (a login from an older version), five presses only delete the login, and `/etc/feather/notes/start-over` says so |
+| `/etc/feather/claimed` | the first login is new: for how long, and accounts, access, small settings and Tailscale from before it, which five presses of the button put back. Gone after an hour of running. Only for root. If that could not be finished, there is `/run/feather/alerts/start-over`, and the next login does it again. If there is no such file (a login from an older version), five presses only delete the login, and `/etc/feather/notes/start-over` says so |
 | `/run/feather/notes/usb` | a stick was not copied by itself after a crash. Gone with the next copy |
 | `/run/feather/last-end` | how the last run ended, if known: `clean`, `crash`, `hang` (the watchdog), `power`, or `disks` (they had refused to be written: the note about them is the reason) |
 | `/run/feather/copies` | only if the system lives in the flash memory: one line for each copy, `1 good`, `2 damaged`, `sda good`. From `flash-ctl spare`, 10 minutes after a start and once a week |
@@ -479,6 +508,7 @@ By hand: put the file into `/tmp` (RAM, 16 MB: room for one version, the largest
 
 ## Ports, local network only
 TCP 22 (only with a key), 80, 445, 3702. UDP 3702, 5353, 5355. IPv4 only.
+While Tailscale is on, also UDP 41641, from everywhere: it takes only what is encrypted by a device of the same tailnet.
 
 ## When a disk refuses to be written
 A PC hears "done" as soon as a file is in the memory of the NAS. When no disk takes it then (the last one of a mirror, or one of a
