@@ -28,6 +28,8 @@ HOW = ("nothing", "erase: zeros", "erase: random", "erase: half", "erased", "hal
 TABLE = [("U-Boot", 0, 0x80000), ("U-Boot Config", 0x80000, 0x40000), ("NAS Config", 0xC0000, 0x140000), ("copy1", F.COPY[1], F.COPY_MAX), ("copy2", F.COPY[2], F.COPY_MAX),
          ("settings", F.SETTINGS, 0x80000), ("choice", F.CHOICE, BLOCK), ("head", F.HEAD, BLOCK)]
 AREA = int(L["AREA_LBA"])
+with open(HERE + "/../../web/featherd/ui/app.js", encoding="utf-8") as page:
+    PAGE = next(x for x in page if "c.update_state === 'rolled-back'" in x)       # what the owner reads then
 failed = []
 
 
@@ -308,6 +310,8 @@ def steps():
     check("  it stays like that", (n.mark(), n.boot(), n.boot(power=True)), (bytes(16), ("copy 2", 3), ("copy 2", 3)))
     n.ctl("good")
     n.put("img", version(5))
+    check("  the same if the plug was pulled before the first start: nobody can tell one from the other, so the page names both",
+          (n.ctl("write", 1, n.t + "/img"), n.ctl("try", 1), n.boot(power=True), n.ctl("good"), n.said("state")["failed"], "switched off" in PAGE), (0, 0, ("copy 2", 3), 0, "1", True))
     check("  the next update is no failure any more", (n.ctl("write", 1, n.t + "/img"), n.ctl("try", 1), n.boot(), n.ctl("good"), n.said("state")["failed"]), (0, 0, ("copy 1", 5), 0, "0"))
     check("the way back to the version before", (n.ctl("try", 2), n.boot(), n.ctl("good"), n.said("state")["default"]), (0, ("copy 2", 3), 0, "2"))
     # The first choice hangs once: bad luck. Twice: the other one takes over

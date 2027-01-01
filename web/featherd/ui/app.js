@@ -644,7 +644,7 @@ function worries() {
   if (!live.fan) warn.push(['The fan does not answer.']);
   if (c.sharing === false) bad.push(['File sharing is not running. Nobody can open the folders.', 'settings']);
   if (c.bad_line) bad.push(['The file-sharing settings have a mistake in line ' + c.bad_line + '. Nobody can open the folders.']);
-  if (c.update_state === 'rolled-back') warn.push(['The last update did not start properly. The NAS went back to the version before.', 'settings']);
+  if (c.update_state === 'rolled-back') warn.push(['The last update did not start properly, or the NAS was switched off before its first start. The version before is running.', 'settings']);
   const u = noUpdates();
   if (u?.late) warn.push([u.text, 'settings']);
   if (live.tailscale?.worry) warn.push([live.tailscale.worry, 'settings']);
