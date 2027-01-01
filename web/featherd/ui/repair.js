@@ -11,7 +11,7 @@
   });
 
   // One step after the other, for somebody who has never done it
-  repair = (gone, fresh, missing, alone, keep) => {
+  repair = (gone, fresh, missing, alone, keep, lost) => {
     const card = (...kids) => h('section', { class: 'card' }, h('h2', {}, 'What to do now'), kids);
     const at = bay => 'disk ' + bay + (sideOf(bay) && ', at the ' + sideOf(bay));
     const use = () => button('Use this disk', () => { eraser('repair', [fresh.dev]); }, 'main', { id: 'repair' });
@@ -26,13 +26,17 @@
       hidden(button('Erase this disk', () => { eraser('repair', [fresh.dev]); })));
     if (old) return card(h('p', { class: 'soft' }, bayName(fresh) + ' has files that are not in use. To see them, start the NAS with it alone.'),
       alone && button('Open its files', () => adopt(old), 'main'), hidden(button('Erase this disk', () => { eraser('repair', [fresh.dev]); })));
-    if (fresh) return card(h('p', { class: 'soft' }, bayName(fresh) + ' is not in use yet. ' + (alone ? 'It can keep a second copy of everything.' : 'It can take the place of the missing one.')),
+    if (fresh) return card(h('p', { class: 'soft' }, bayName(fresh) + ' is not in use yet. ' + (lost ? 'It can take the place of the old one. What was only on that one does not come back.' : alone ? 'It can keep a second copy of everything.' : 'It can take the place of the missing one.')),
       use());
+    const steps = list => h('ol', { class: 'steps' }, list.map(kids => h('li', {}, h('span', {}, kids))));
+    // Two separate disks need nothing from each other, so the new one can have any size
+    if (lost) return card(steps([[h('b', {}, 'Try ' + at(lost) + ', once more'), h('small', {}, 'Shut the NAS down, push it in firmly and start the NAS again.')],
+      [h('b', {}, 'If that does not help, put a new disk in its place'), h('small', {}, 'Its size does not matter, and the NAS can stay on. Leave the other disk where it is.')],
+      [h('b', {}, 'Come back to this page'), h('small', {}, 'It offers to use the new disk then. What was only on the old one is gone.')]]));
     const other = inside().find(d => d !== gone && d.bay !== missing), size = other ? label(other.bytes) + ' or larger, until it clicks.' : 'Until it clicks.';
     // About 100 MB/s
     const hours = other && Math.max(1, Math.round(other.bytes / 1e8 / 3600));
     const back = [h('b', {}, 'Come back to this page'), h('small', {}, 'It asks you once, then copies everything by itself' + (hours ? ': about ' + many(hours, 'hour') + ', longer while you use it.' : '.'))];
-    const steps = list => h('ol', { class: 'steps' }, list.map(kids => h('li', {}, h('span', {}, kids))));
     // The number on the label is the last word: nobody should take out the good one
     const onLabel = d => d?.health?.serial ? 'Look at its label: the serial number ends in ' + d.health.serial.slice(-4) + '. ' : '';
     if (gone) return card(steps([[h('b', {}, 'Pull out ' + at(gone.bay)), h('small', {}, onLabel(gone) + 'The NAS can stay on.' + (other ? ' Your files are safe on disk ' + other.bay + '.' : ''))], [h('b', {}, 'Push in a new disk'), h('small', {}, size)], back]),

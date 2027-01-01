@@ -46,7 +46,11 @@ run)
 	flock 8
 	[ "$(conf on)" = yes ] || exit
 	read_way
-	mountpoint -q /srv/data || { say nodisk "The disks are not ready yet."; sleep 3 8>&-; exit; }
+	mountpoint -q /srv/data || {
+		if mountpoint -q /srv/data2; then say nodisk "The disk with the downloads is missing or does not work. The page Disks says what to do."; else say nodisk "The disks are not ready yet."; fi
+		sleep 3 8>&-
+		exit
+	}
 	[ -e /etc/feather/torrents.network ] || { say failed "Choose first how torrents should go out."; exec 8>&-; exec sleep 2147483647; }
 	# The file helper gets in with its group, Transmission only through its world, everybody else not at all. Before
 	# the program is there: links can wait in the list, and that is in here

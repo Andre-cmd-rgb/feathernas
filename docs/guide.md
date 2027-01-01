@@ -157,7 +157,7 @@ The page **Disks** shows both disks, how warm they are, and what to do.
 |---|---|---|
 | **Safe**: a mirror, both disks hold the same | one disk | you lose nothing. Put in a new one |
 | **Big**: both disks as one | both disks | **everything is lost** |
-| **Separate**: each disk by itself | both disks | you lose what was on it |
+| **Separate**: each disk by itself | both disks | you lose what was on it. The other one goes on, and a new one can take the place of the dead one |
 | **One disk** | one disk | everything is lost. A second disk can join later and makes it a mirror |
 
 The choice is made at the setup. Changing it later erases everything. Once a month the NAS compares both halves of a mirror, on the first Sunday at 4:30 world time. That takes some hours, and you can use it

@@ -594,7 +594,9 @@ const inside = () => (conf?.disks || []).filter(d => d.bay);
 const QNAP_PAGE = 'If you ever see a QNAP page, do not set anything up there. Unplug the NAS and plug it in again.';
 
 function whoOpens(f) {
-  const can = whoCan(f.access);
+  const can = whoCan(f.access), { gone } = conf?.scan || {};
+  // On the one of two separate disks that is not there
+  if (gone && f.path?.startsWith(gone)) return 'Its disk is missing';
   return can === me.user ? 'Only you' : can || 'Nobody yet';
 }
 function whoCan(access) {
@@ -1215,13 +1217,15 @@ function disks() {
   const members = new Set((live?.arrays || []).flatMap(a => a.disks));
   const broken = (live?.arrays || []).find(a => isMirror(a) && a.working < a.places);
   const alone = scan.mode === 'single' && scan.data === 'ok';
-  const wanted = (broken || alone) && !broken?.work;
+  // One of two separate disks works, and the other one does not: its number
+  const lost = scan.data === 'half' && [1, 2].find(b => !all.some(d => d.bay === b && members.has(d.dev)));
+  const wanted = (broken || alone || lost) && !broken?.work;
   const free = d => wanted && !members.has(d.dev) && (scan.disks || []).some(x => x.dev === d.dev && x.state !== 'member');
-  const keep = kept(), who = keep?.match(/^(Disk \d|The disk with the serial number ending in \w+)/)?.[0] || 'the disk', gone = all.find(d => gaveUp(d) && !keeper(d)), fresh = !/ is back\./.test(keep) && all.find(d => free(d) && !gaveUp(d) && !keeper(d)), missing = wanted && [1, 2].find(b => !all.some(d => d.bay === b));
+  const keep = kept(), who = keep?.match(/^(Disk \d|The disk with the serial number ending in \w+)/)?.[0] || 'the disk', gone = !lost && all.find(d => gaveUp(d) && !keeper(d)), fresh = !/ is back\./.test(keep) && all.find(d => free(d) && !gaveUp(d) && !keeper(d)), missing = wanted && [1, 2].find(b => !all.some(d => d.bay === b));
   const [kind, title, text] = keep ? / is back\./.test(keep) ? ['warn', who + ' is back', 'The NAS looks first whether it can read everything on the other one.'] : / without each other,/.test(keep) ? ['bad', 'Keep both disks', 'Each may have files that the other one does not have.'] : ['bad', 'Keep ' + who.toLowerCase(), 'Some files may be only on it.'] : gone ? ['bad', bayName(gone) + ' stopped working', ONE_COPY]
-    : broken && !broken.work ? ['warn', fresh ? bayName(fresh) + ' is not in use' : 'One disk is missing', ONE_COPY] : ['', 'Disks', broken ? 'The second disk is being filled. Until then there is only one copy of your files.' : layout(scan).replace(SAME, '')];
+    : lost ? ['bad', fresh ? bayName(fresh) + ' is not in use' : 'Disk ' + lost + ' is missing or does not work', 'The folders on ' + (fresh ? 'the old one' : 'it') + ' cannot be opened. The other disk works.'] : broken && !broken.work ? ['warn', fresh ? bayName(fresh) + ' is not in use' : 'One disk is missing', ONE_COPY] : ['', 'Disks', broken ? 'The second disk is being filled. Until then there is only one copy of your files.' : layout(scan).replace(SAME, '')];
   const vacant = bay => scan.looking ? ['Looking for disks…', 'One can need up to a minute to get going.', meter('Looking').set()]
-    : [all.length ? 'No disk ' + bay : 'No disk', alone ? 'Push in a second disk to keep a copy of everything.' : missing ? 'Push in a new disk, at least as large as the other one.' : 'Push one in until it clicks.'];
+    : [all.length ? 'No disk ' + bay : 'No disk', alone ? 'Push in a second disk to keep a copy of everything.' : lost ? 'Push the old one in again, or a new one.' : missing ? 'Push in a new disk, at least as large as the other one.' : 'Push one in until it clicks.'];
   const others = all.filter(d => d.bay > 2).map(tray);
   return [head(title, text, null, kind && icon(kind, '1.5715rem')), h('div', { class: 'two' },
     h('div', { class: 'col' }, bays().map(bay => {
@@ -1230,7 +1234,7 @@ function disks() {
       const [title, text, more] = vacant(bay);
       return h('section', { class: 'card tray vacant' }, h('div', { class: 'name' }, pic('disks'), h('div', { class: 'grow' }, h('h2', {}, title), h('small', { class: 'bay' }, bayAt(bay)))), h('p', { class: 'soft' }, text), more);
     }), others),
-    h('div', { class: 'col' }, (keep || gone || fresh || missing && !alone) && steps(gone, fresh, missing, alone, keep), storage(), mirror(), sticks()))];
+    h('div', { class: 'col' }, (keep || gone || fresh || lost || missing && !alone) && steps(gone, fresh, missing, alone, keep, lost), storage(), mirror(), sticks()))];
 }
 const bayAt = bay => bay > 2 ? '' : sideOf(bay) ? sideOf(bay) + ' bay' : 'bay ' + bay;
 // Files of ours that are not in use now. To erase them is not beside the button that keeps them

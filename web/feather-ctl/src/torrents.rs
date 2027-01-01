@@ -19,7 +19,6 @@ const PUBLIC: &str = "/run/feather/downloads.json";
 const TAKING: &str = "torrents-take";
 const GONE: &str = "This download is not on the list any more.";
 const DAMAGED: &str = "The list of the downloads cannot be read, so nothing is changed. Look at the page Disks.";
-const NO_DISK: &str = "The disks are not ready yet.";
 
 /// The kernel tells about a lost write only once to whoever opens a file afterwards, and that can be anybody. So the service keeps one
 /// file on the disk open from before Transmission starts until it has ended, which hears of all of them
@@ -214,9 +213,7 @@ pub fn run(env: &Env, d: &Do) -> Res<String> {
             write(env, &s)?;
         }
         Do::Add { id, share, path, link } => {
-            if !env.is_mounted(DATA[0]) {
-                return Err(NO_DISK.into());
-            }
+            env.open(DATA[0])?;
             // A link is in our list. A .torrent file is only with Transmission, which does not wait for the disk. We do, before
             // anybody hears that it was added
             #[cfg(target_os = "linux")]
@@ -273,9 +270,7 @@ fn write(env: &Env, s: &Set) -> Res<()> {
 }
 
 fn on(env: &Env) -> Res<String> {
-    if !env.is_mounted(DATA[0]) {
-        return Err(NO_DISK.into());
-    }
+    env.open(DATA[0])?;
     home(env)?;
     let mut s = Set { on: true, ..set(env) };
     let mut warn = String::new();
@@ -526,9 +521,7 @@ mod hand {
 #[cfg(target_os = "linux")]
 pub fn prepare(env: &Env, begun: &str) -> Res<String> {
     let turn = env.lock()?;
-    if !env.is_mounted(DATA[0]) {
-        return Err(NO_DISK.into());
-    }
+    env.open(DATA[0])?;
     let way = vpn::same(env, begun)?;
     let home = format!("{HOME}/{}", way.name());
     // Each folder belongs to one way for good

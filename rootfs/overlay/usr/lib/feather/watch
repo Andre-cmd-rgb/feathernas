@@ -166,19 +166,13 @@ disk_of() { # md: the name of its disk. Nothing if there are two of them: then n
 	done
 	[ -z "$p" ] || /usr/lib/feather/disk-name known "${p%%[0-9]*}"
 }
-# Two separate disks: somebody must not touch the healthy one because of the other. A single new disk cannot be set up beside it, and files
-# are only shared while the first one is there, see sv/ksmbd
-steps_of() { # md
-	local all
-	all="1. Copy the files from this disk to another computer now. What cannot be copied is damaged, leave it out. 2. Leave the other disk in the NAS and do not erase it."
-	if [ "$1" = md0 ]; then echo "$all 3. Copy the files from the other disk as well: without this one, the NAS cannot share them. Take this disk out only after that, with the NAS shut down. A new one cannot take its place alone yet."
-	else echo "$all 3. When you have everything, shut the NAS down and take out only this disk. The other one goes on alone. A new one cannot take its place yet."; fi
-}
+# Two separate disks: somebody must not touch the healthy one because of the other. "disks replace" takes a new one only when this one is out
+separate_steps="1. Copy the files from this disk to another computer now. What cannot be copied is damaged, leave it out. 2. Leave the other disk in the NAS and do not erase it. 3. When you have everything, shut the NAS down, take out only this disk and start the NAS again. The other one goes on alone. 4. Then a new disk can take the place of this one: the page Disks offers it."
 only_reads() { # md: what to say about a disk that "disks" has opened for reading only: it had refused everything before, or a repair could have cost files
 	local name who steps
 	name=$(disk_of "$1")
 	if separate; then
-		who=${name:-One of the two disks} steps=$(steps_of "$1")
+		who=${name:-One of the two disks} steps=$separate_steps
 		case $(value "$run/only-read-$1") in
 		unread) echo "$who has places that cannot be read. So that nothing gets lost, it is opened for reading only. $steps" ;;
 		damaged) echo "$who is damaged and could not be repaired. What is still there is opened for reading only. $steps" ;;

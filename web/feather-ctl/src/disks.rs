@@ -54,6 +54,8 @@ pub fn scan(env: &Env) -> Res<Json> {
     let now = now.and_then(|r| Json::parse(r.out.trim())).unwrap_or(Json::Null);
     let k = obj! {
         "data": Json::str(j.get("data").as_str().unwrap_or("none")),
+        // Of two separate disks: where the folders were that nobody can open now
+        "gone": Json::opt_str(DATA.iter().find(|d| j.get("data").as_str() == Some("half") && !env.is_mounted(d)).map(|d| format!("{d}/"))),
         "mode": Json::str(j.get("mode").as_str().unwrap_or("")),
         "modes": j.get("modes").clone(),
         // A disk may still show up: the page says so and offers nothing yet
@@ -82,8 +84,8 @@ fn pick(all: &Json, mode: Mode, disks: &[String]) -> Res<Vec<Json>> {
     let data = all.get("data").as_str().unwrap_or("none");
     let modes = all.get("modes").items();
     if mode == Mode::Repair {
-        // One disk without RAID can also get a partner
-        if data != "degraded" && !(data == "ok" && all.get("mode").as_str() == Some("single")) {
+        // One disk without RAID can also get a partner, and "half" is one of two separate disks without the other one
+        if !matches!(data, "degraded" | "half") && !(data == "ok" && all.get("mode").as_str() == Some("single")) {
             return Err("The mirror is complete. It does not need another disk.".into());
         }
     } else if !matches!(data, "none" | "failed") {
@@ -150,7 +152,8 @@ pub fn create(env: &Env, token: &str, files: bool) -> Res<String> {
     let exact: Vec<String> = plan.get("disks").items().iter()
         .filter_map(|d| Some(format!("{}:{}", d.get("dev").as_str()?, d.get("seq").as_str()?)))
         .collect();
-    let now_there = pick(&scan(env)?, mode, &disks)?;
+    let all = scan(env)?;
+    let now_there = pick(&all, mode, &disks)?;
     if now_there != plan.get("disks").items() || disks.len() != mode.disks() || exact.len() != disks.len() {
         return Err("The disks have changed. Nothing was erased. Look at the list again.".into());
     }
@@ -158,7 +161,12 @@ pub fn create(env: &Env, token: &str, files: bool) -> Res<String> {
     if !files && has_files(env, now_there.as_slice()) {
         return Err("Your files are still on these disks, and they are not in use now. Nothing was erased. Open them first, or type ERASE MY FILES.".into());
     }
-    let what = if mode == Mode::Repair { "Adding the disk to the mirror" } else { "Setting up the disks" };
+    let half = all.get("data").as_str() == Some("half");
+    let what = match mode {
+        Mode::Repair if half => "Setting up the new disk",
+        Mode::Repair => "Adding the disk to the mirror",
+        _ => "Setting up the disks",
+    };
     job::start(env, "disks", what, move |env, _| {
         let w = word(mode);
         let mut args: Vec<&str> = if mode == Mode::Repair { vec![w] } else { vec!["setup", w] };
@@ -171,7 +179,7 @@ pub fn create(env: &Env, token: &str, files: bool) -> Res<String> {
         if !r.ok() {
             return Err(r.why("The disks could not be set up. Try again, or try with one disk."));
         }
-        if !env.is_mounted(DATA[0]) {
+        if !env.is_mounted(DATA[0]) || half && !env.is_mounted(DATA[1]) {
             return Err("The disks were set up but do not open. Restart the NAS and look again.".into());
         }
         Ok((String::new(), Json::Null))

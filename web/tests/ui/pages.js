@@ -58,6 +58,27 @@ async function test() {
 		nas.live.arrays[0].disks = ['sda', 'sdb']; nas.live.arrays[0].work = { kind: 'recovery', done: 430, minutes: 118 }; await news(); ok(/Being filled/.test(says('Right')) && /43 %/.test(main()) && /only one copy/.test(main()) && !by('Use this disk') && !/Pull out/.test(main()), 'while it is filled nobody has to do anything', main());
 		nas.state.scan.disks[1].state = 'member'; Object.assign(nas.live.arrays[0], { working: 2, work: null }); await news();
 	});
+	// Two separate disks, and one of them is dead: it must be clear which one, what still works, and that a new one can take its place
+	await one('separate', async () => {
+		const { disks: both, scan, conf } = nas.state, disk = n => both[n - 1], array = nas.live.arrays, was = conf.shares, says = nas.says, out = (n, more = {}) => ({ data: 'half', mode: 'separate', modes: [], looking: false, gone: n === 1 ? '/srv/data/' : '/srv/data2/', disks: [{ ...disk(3 - n), state: 'member' }], ...more });
+		conf.shares = [{ ...was[0] }, { ...was[0], name: 'Music', path: '/srv/data2/Music' }];
+		nas.says = a => ({ ok: true, text: a.startsWith('disks plan') ? JSON.stringify({ token: 'T', word: 'ERASE', disks: [disk(+(a.at(-1) === 'b') + 1)] }) : '' });
+		for (const n of [1, 2]) {
+			nas.live.arrays = [{ name: 'md' + (2 - n), level: 'raid1', places: 1, working: 1, failed: [], disks: [disk(3 - n).dev], work: null }];
+			nas.state.scan = out(n); await news({ disks: [disk(3 - n)] }); await go('disks'); await wait(300);
+			ok($('h1').textContent === `Disk ${n} is missing or does not work` && new RegExp(`Try disk ${n}, at the ${n === 1 ? 'left' : 'right'}, once more`).test(main()) && /Leave the other disk where it is/.test(main()) && all('.steps li').length === 3, `without disk ${n} it says what to do`, main());
+			ok(!/only one copy|mirror|at least as large/i.test(main()) && !by('Use this disk'), 'and nothing about a mirror', main());
+			await go('folders'); await wait(200); const line = name => all('.file[role=option]').find(r => r.querySelector('b').textContent === name).innerText, [dead, works] = n === 1 ? ['Photos', 'Music'] : ['Music', 'Photos'];
+			ok(/Its disk is missing/.test(line(dead)) && !/missing/.test(line(works)), 'the folders on it are marked, the others are not', [line(dead), line(works)]);
+			// It is there, but it does not answer: the same steps. Then a new one, and one with files of its own
+			await news({ disks: [disk(1), disk(2)] }); await go('disks'); await wait(300); ok($('h1').textContent === `Disk ${n} is missing or does not work` && all('.steps li').length === 3 && !by('Use this disk'), 'the same if it is there and silent', main());
+			nas.state.scan = out(n, { disks: [{ ...disk(n), state: 'blank' }, { ...disk(3 - n), state: 'member' }] }); await news(); await wait(300);
+			ok($('h1').textContent === `Disk ${n} is not in use` && /does not come back/.test(main()) && by('Use this disk').matches('.main'), 'a new one can take its place', main());
+			sent.length = 0; by('Use this disk').click(); await wait(200); ok(sent.join() === `disks plan repair ${disk(n).dev}`, 'and only that one is erased', sent); ok(/Erase this disk/.test($('dialog').textContent) && $('dialog').textContent.includes('Disk ' + n) && !$('dialog').textContent.includes('Disk ' + (3 - n)), 'and it says which one', $('dialog').textContent); closeAll(); await wait(50);
+			nas.state.scan.disks[0] = { ...disk(n), state: 'feather', detail: 'x', files: true }; await news(); await wait(300); ok(/has files that are not in use/.test(main()) && !by('Use this disk'), 'not one with files, as if it were free', main());
+		}
+		conf.shares = was; nas.says = says; nas.live.arrays = array; nas.state.scan = scan; await news({ disks: both }); await go('disks'); await wait(300);
+	});
 	await one('people', async () => {
 		const conf0 = nas.state.conf, share = (name, access, more) => ({ ...conf0.shares[0], name, access, ...more }), field = (u, f) => document.getElementById('may ' + u + '/' + f);
 		const set = async (users, shares) => { conf0.users = users; conf0.shares = shares; await news(); };

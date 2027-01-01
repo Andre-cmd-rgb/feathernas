@@ -59,7 +59,8 @@ pub fn run(env: &Env, cmd: &Cmd, stdin: &str) -> Res<String> {
         return pick_stop(env);
     }
     let r = match cmd {
-        Cmd::ShareAdd { name, second, access } => share_add(env, name, *second as usize, access),
+        // Nobody is asked for the disk if there is only one. Of two separate ones, that can be the second
+        Cmd::ShareAdd { name, second, access } => share_add(env, name, (*second || env.open(DATA[0]).is_err() && env.is_mounted(DATA[1])) as usize, access),
         Cmd::ShareRename { old, new } => edit(env, |c, _| shares::rename(c, old, new)).inspect(|_| torrents::renamed(env, old, new)),
         Cmd::ShareRemove { name } => edit(env, |c, _| shares::remove(c, name)),
         Cmd::ShareAccess { name, access } => {
@@ -319,10 +320,7 @@ pub fn owner(env: &Env) -> Res<(u32, u32)> {
 pub fn share_add(env: &Env, name: &str, disk: usize, access: &Access) -> Res<String> {
     known_users(env, access)?;
     let (uid, gid) = owner(env)?;
-    // Without this check the folder would end up in memory instead of on the disk
-    if !env.is_mounted(DATA[disk]) {
-        return Err("The disks are not ready yet.".into());
-    }
+    env.open(DATA[disk])?;
     let path = format!("{}/{}", DATA[disk], names::share(name)?);
     let mut note = String::new();
     let warn = edit(env, |c, _| {
@@ -1279,7 +1277,7 @@ fn finish(env: &Env) -> Res<String> {
     if !env.has(ADMIN) {
         return Err("Create your login first.".into());
     }
-    if !env.is_mounted(DATA[0]) {
+    if !DATA.iter().any(|d| env.is_mounted(d)) {
         return Err("Set up the disks first.".into());
     }
     env.write(DONE, "", 0o644, None)?;
@@ -1441,8 +1439,8 @@ fn usb_copy(env: &Env, alone: bool) -> Res<String> {
     if env.tool("usb-copy").is_none() {
         return cannot("This system cannot copy USB sticks.");
     }
-    if !env.is_mounted(DATA[0]) {
-        return cannot("The disks are not ready yet, so nothing was copied.");
+    if let Err(why) = env.open(DATA[0]) {
+        return cannot(&format!("Nothing was copied. {why}"));
     }
     let copies = format!("{}/{COPIES}", DATA[0]);
     // By its place on the disk: the folder may have got another name

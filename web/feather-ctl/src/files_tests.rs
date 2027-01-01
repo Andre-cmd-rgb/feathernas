@@ -325,6 +325,13 @@ fn makes_and_renames() {
         assert_eq!(n.ask(&ask(Word::Folder, "Photos", p)).1.unwrap_err(), TAKEN, "{p}");
     }
     assert_eq!(n.ask(&ask(Word::Folder, "Photos", "gone/x")).1.unwrap_err(), GONE);
+    // The second of two separate disks is missing. Nobody has deleted the folders on it
+    assert!(n.ask(&ask(Word::Folder, "Second", "")).1.unwrap_err().contains("not ready yet"));
+    for (f, text) in [("etc/feather/data.conf", "uuid=a\nuuid2=b\n"), ("proc/self/mountinfo", "1 2 3 / /srv/data rw\n")] {
+        fs::create_dir_all(n.0.root.join(f).parent().unwrap()).unwrap();
+        fs::write(n.0.root.join(f), text).unwrap();
+    }
+    assert!(n.ask(&ask(Word::Folder, "Second", "")).1.unwrap_err().contains("missing or does not work"));
     assert_eq!(n.with_name(Word::Rename, "Photos", "a.txt", "SUB").unwrap_err(), TAKEN);
     assert_eq!(n.with_name(Word::Rename, "Photos", "a.txt", "a.txt").unwrap_err(), TAKEN);
     n.with_name(Word::Rename, "Photos", "a.txt", "A.txt").unwrap();

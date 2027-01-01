@@ -245,7 +245,8 @@ impl Watch<'_> {
                 }
             }
         } else if !there() {
-            return Err(("waiting", "The disks are not ready yet.".into(), Duration::from_secs(3)));
+            let why = env.open("/srv/data").err().unwrap_or_default();
+            return Err(("waiting", why.into(), Duration::from_secs(3)));
         }
         if there() {
             self.loads = 0;

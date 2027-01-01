@@ -148,6 +148,7 @@ other only the normal one.
 ## Disks and first setup
 At the first start there may be no disk, blank disks, or disks with other people's data. The page must
 work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `replace` names it.**
+`/srv/data` and `/srv/data2` are empty folders in memory until a disk is opened there. `/srv` is read-only for everybody, so nothing can end up in them.
 
 | Command | Does |
 |---|---|
@@ -158,7 +159,7 @@ work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `r
 | `disks setup separate sda sdb` | two areas: `/srv/data` and `/srv/data2` |
 | `... --erase-files` | `setup` and `replace` refuse a disk with a data area of ours that is not in use (`"files":true` in the list), unless this is their last word. The page asks for ERASE MY FILES then. The old half of the mirror that is running does not count, `replace` has its own rules for it |
 | `disks adopt <uuid>` | uses an existing featherNAS data area again (settings were lost). Erases nothing. Two separate disks are opened together if both name each other at `PARTNER` (see below). Otherwise, or if one of them comes later, `adopt` with its uuid adds it to a single disk. A pair that an older version has made gets these notes at the next start with both |
-| `disks replace sdb` | **ERASES** sdb and makes it the second half |
+| `disks replace sdb` | **ERASES** sdb and makes it the second half. Of two separate disks, if `data` is `half`: sdb gets a new area in the place of the one that is missing, and the other disk is not touched |
 | `disks retry` | takes a disk back into the mirror that had stopped working. Exit 1 and a sentence if it does not work |
 | `disks status` | JSON: `{"state":"ok","mode":"mirror","missing":0,"action":"recover","percent":12.5,"mismatches":0,"evened":0,"evened_time":0}` |
 
@@ -166,7 +167,8 @@ work in all cases. **Nothing writes to a disk until `disks setup`, `adopt` or `r
 connection. **Do not offer a setup then, say "Looking for disks".** `feather-ctl disks scan` is called by the
 image after every change of the disks, and once more 45 s after the start; also call it when the setup or
 the Disks page opens.
-`data` and `state`: `none` (not set up), `ok`, `degraded` (works, one disk missing), `failed` (was set up,
+`data` and `state`: `none` (not set up), `ok`, `degraded` (works, one disk missing), `half` (of two separate
+disks only one works, and its folders are shared; `feather-ctl disks scan` adds `"gone":"/srv/data2/"`, where the other folders were), `failed` (was set up,
 cannot start). `modes` is empty while the data area works. `action`: `idle`, `resync` (first copy),
 `recover` (new disk is filled), `check` (monthly comparison).
 Disk `state`: `blank`, `member` (in use), `feather` (featherNAS disk that is not in use, `detail` = its uuid),
@@ -525,8 +527,8 @@ warning (`spots`), and saving goes on. After a restart it works again, until som
 that was there can be read, every other request gets "write protected", and `/run/feather/only-read-md0` is there (`only-read-md1` for the second one of two separate disks). What decides is a write to a sector that belongs
 to nobody (`PROBE` in `layout.conf`). One bad spot is no reason: a file system that is damaged is repaired, and each start tries the normal way first. An older half
 of the mirror is never taken or filled by itself. Until somebody has copied the files off, no disk goes to sleep: it may never start again.
-The message names the disk, with the end of its serial number. **With two separate disks** it has other steps, because somebody could touch the healthy one: a single new
-disk cannot be set up beside it yet (`setup` refuses that, and the page does not offer it), and files are only shared while the first disk is there.
+The message names the disk, with the end of its serial number. **With two separate disks** it has other steps, because somebody could touch the healthy one. Each of them
+works without the other one. `setup` refuses a single new disk beside it. `replace` takes one, but only once the bad one is out.
 
 **What the last disk refuses is not noted as bad.** md notes a refused place in `bad_blocks` and never reads it again. That is right if the other disk has taken the write. If
 nobody has, the older content is the only copy: our patch `fixes/0013` keeps it readable, and the array takes no writes any more until the next start (`broken`). That also holds for two disks that both refuse the same write: none is

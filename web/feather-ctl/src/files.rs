@@ -258,7 +258,8 @@ pub fn place_of(env: &Env, name: &[u8]) -> Do<(&'static str, String)> {
 
 fn share(env: &Env, name: &[u8]) -> Do<Dir> {
     let (data, path) = place_of(env, name)?;
-    Ok(Dir::top(&env.path(data))?.dir(path.as_bytes())?)
+    // Nothing is there if the disk is not: that is no reason to say that somebody has deleted the folder
+    Dir::top(&env.path(data)).and_then(|d| d.dir(path.as_bytes())).map_err(|e| env.open(data).err().map_or_else(|| e.into(), Fail::No))
 }
 
 /// The folder and the last name of a path

@@ -123,6 +123,30 @@ fn share_life() {
     assert!(t.0.has("/srv/data/Photos/a.jpg"));
 }
 
+/// Two separate disks do not need each other. What is on the one that works goes on, and nothing ends up in memory in the place of the other one
+#[test]
+fn one_of_two_separate_disks_is_missing() {
+    let why = Err("The disk for this is missing or does not work. The page Disks says what to do.".to_string());
+    for (gone, works, on) in [("/srv/data", "/srv/data2", ""), ("/srv/data2", "/srv/data", "|on=2")] {
+        let t = Tree::new("one-gone");
+        t.put("/etc/feather/data.conf", "mode=separate\nuuid=a\nuuid2=b\n");
+        t.put("/proc/self/mountinfo", &format!("20 1 9:1 / {works} rw,noatime - ext4 /dev/md1 rw\n"));
+        fs::create_dir_all(t.0.path("/srv/data2")).unwrap();
+        let open = |d: &str| t.0.open(d).map_err(|e| e.to_string());
+        assert_eq!((open(works), open(gone)), (Ok(()), why.clone()));
+        // Nobody is asked for the disk then, so the folder goes where there is one
+        t.run("share|add|Here", "").unwrap();
+        assert!(t.0.has(&format!("{works}/Here")) && t.conf().contains(&format!("path = {works}/Here")));
+        if !on.is_empty() {
+            assert_eq!(t.run(&format!("share|add|There{on}"), "").map_err(|e| e.to_string()), why.clone().map(|_: ()| String::new()));
+        }
+        assert!(!t.0.has(&format!("{gone}/Here")) && !t.0.has(&format!("{gone}/There")), "written where a disk is missing");
+        // While the NAS starts, the other one may still come
+        t.put("/run/feather/disks-opening", "");
+        assert_eq!(open(gone), Err("The disks are not ready yet.".into()));
+    }
+}
+
 #[test]
 fn refusals_change_nothing() {
     let t = Tree::new("refuse");
@@ -1588,6 +1612,29 @@ mod with_programs {
         assert_eq!(t.calls().len(), 3);
         repair("ERASE MY FILES").unwrap();
         assert_eq!(t.calls().last().unwrap(), "replace sdb:2 --erase-files");
+    }
+
+    /// A new disk in the place of a dead one of two separate disks: only it is erased, and only after the same questions as everywhere
+    #[test]
+    fn a_new_one_of_two_separate_disks() {
+        let t = with_disks("half");
+        t.put("/data", "half");
+        t.put("/mode", "separate");
+        t.run("disks|scan", "").unwrap();
+        assert_eq!(t.json("disks").get("gone").as_str(), Some("/srv/data2/"));
+        let new = |word: &str| t.run(&format!("disks|create|{}|{word}", token(&t, "disks|plan|repair|sdb")), "\n");
+        assert!(new("yes").unwrap_err().contains("ERASE") && t.calls().is_empty());
+        // "disks" says that it is done, but nothing is open there
+        assert!(new("ERASE").unwrap_err().contains("do not open"));
+        assert_eq!((t.calls(), t.json("job").get("text").as_str().is_some()), (vec!["replace sdb:2".to_string()], true));
+        t.put("/proc/self/mountinfo", &format!("{MOUNTED}21 1 9:1 / /srv/data2 rw,noatime - ext4 /dev/md1 rw\n"));
+        new("ERASE").unwrap();
+        // One with files of ours needs the longer word, and the one in use is never a choice
+        t.put("/files", "true");
+        assert!(new("ERASE").unwrap_err().contains("ERASE MY FILES"));
+        t.put("/sdb", "member");
+        assert!(t.run("disks|plan|repair|sdb", "").unwrap_err().contains("in use"));
+        assert_eq!(t.calls().len(), 2);
     }
 
     #[test]

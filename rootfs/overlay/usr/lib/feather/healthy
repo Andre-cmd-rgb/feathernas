@@ -16,7 +16,7 @@ good() {
 	why="the disks are still being opened"
 	! opening || return 1
 	why="file server is not running"
-	! mountpoint -q /srv/data || /usr/lib/feather/sharing || return 1
+	{ ! mountpoint -q /srv/data && ! mountpoint -q /srv/data2; } || /usr/lib/feather/sharing || return 1
 	why=
 }
 # Before the disks are open the file server has nothing to show. A new version waits for that, or a broken file server would not be noticed.

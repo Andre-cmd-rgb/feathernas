@@ -31,8 +31,12 @@ work() { # an empty folder that only root can enter. It is gone with this progra
 	trap 'cd /; rm -rf "${tmp:?}"' EXIT
 	cd "$tmp" || exit 1
 }
-keep() { # FILE: checks it and stores it
+ready() { # of two separate disks, these files are on the first one
+	mountpoint -q /srv/data || ! mountpoint -q /srv/data2 || fail "The disk for this is missing or does not work. The page Disks says what to do."
 	mountpoint -q /srv/data || fail "The disks are not ready yet."
+}
+keep() { # FILE: checks it and stores it
+	ready
 	version=$($tool part $key "$kind" "$1" 2> why) || case $(cat why) in
 	*"another part"*) fail "The part that is offered belongs to a newer system. Update the NAS first." ;;
 	*) cat why; fail "The file from the internet is damaged or not from featherNAS. It was not used." ;;
@@ -62,7 +66,7 @@ put)
 	work
 	keep "$file" ;;
 open)
-	mountpoint -q /srv/data || fail "The disks are not ready yet."
+	ready
 	work
 	have=$(cat "$dir/VERSION" 2> /dev/null)
 	# The one that belongs to this system, also after somebody went back to an older one. Else the newest

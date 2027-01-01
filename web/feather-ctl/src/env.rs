@@ -1,5 +1,6 @@
 //! Files and programs of the system. `--root DIR` moves all of it into a folder for tests.
 
+use feather_common::shares::DATA;
 use feather_common::util::{read_small, write_atomic};
 use feather_common::{Msg, Res};
 use std::fs::{File, OpenOptions};
@@ -150,6 +151,18 @@ impl Env {
     pub fn is_mounted(&self, dir: &str) -> bool {
         self.read("/proc/self/mountinfo")
             .is_some_and(|t| t.lines().any(|l| l.split(' ').nth(4) == Some(dir)))
+    }
+
+    /// An error with the reason if nothing can be stored in this data area now. Without this check it would end up in memory. One of two separate disks can be
+    /// gone for good while the other one works, and waiting does not help then
+    pub fn open(&self, data: &str) -> Res<()> {
+        if self.is_mounted(data) {
+            return Ok(());
+        }
+        let two = self.read("/etc/feather/data.conf").is_some_and(|t| t.lines().any(|l| l.len() > 6 && l.starts_with("uuid2=")));
+        // While the NAS starts, one is opened after the other
+        let alone = two && !self.has("/run/feather/disks-opening") && DATA.iter().any(|d| self.is_mounted(d));
+        Err(if alone { "The disk for this is missing or does not work. The page Disks says what to do." } else { "The disks are not ready yet." }.into())
     }
 }
 

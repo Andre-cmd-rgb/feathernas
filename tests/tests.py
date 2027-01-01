@@ -9336,7 +9336,7 @@ def separate_pulled(s):
     mount = "grep ' /srv/data ' /proc/self/mountinfo | cut -d' ' -f1"
     before = n.sh(mount)
     n.sh("echo 1 > /sys/block/sdb/device/delete")
-    check(n.wait(lambda: "data2: The second disk cannot be started" in alerts(n), 150, 3), alerts(n))
+    check(n.wait(lambda: re.search(r"data2: \S.* is missing or does not work\. .* works, and its folders can be used as always\.", alerts(n)), 150, 3), alerts(n))
     check(before != "" and n.sh(mount) == before, "the first disk was stopped as well")
     n.sh("echo x > /srv/data/x; sync; " + RESCAN)
     check(n.wait(lambda: n.ssh("mountpoint -q /srv/data2 && echo yes") == "yes" and "data2" not in alerts(n), 150, 3), f"the second disk is back: {alerts(n)}")
@@ -9385,8 +9385,8 @@ def separate_dying(s):
             text = said(alert)
             check(short(names[good]) not in text and "Copy the files from this disk" in text and "Leave the other disk in the NAS and do not erase it." in text
                   and not re.search("[Ss]et the NAS up|put a new disk", text) and len(text) < 1000, f"{what}, {reason}: {text}")
-            # Files are shared only while the first disk is there
-            check(("Copy the files from the other disk as well" in text) == (bad == 0) and ("goes on alone" in text) == (bad == 1), f"{what}, {reason}: {text}")
+            # Each of them works without the other one, and a new one can take its place once this one is out
+            check("Copy the files from the other disk as well" not in text and "The other one goes on alone." in text and "a new disk can take the place of this one" in text, f"{what}, {reason}: {text}")
         # Nothing is offered that would be refused, or make the NAS forget the healthy one
         check(json.loads(n.sh("/usr/lib/feather/disks list"))["modes"] == [], "a new setup is offered")
         out = n.ssh("/usr/lib/feather/disks setup single " + ("sdb" if bad else "sda")) + n.err
@@ -9419,6 +9419,107 @@ def separate_dying(s):
     restart({1: {"bad_read": [[at, 2_000_000]]}})
     check(n.wait(lambda: said("data2").startswith(f"{names[1]} is there, but it is damaged"), 120, 3) and said("data") == "" and not ro(0), f"nothing can be read: {why()}")
     check("Leave the other disk in the NAS" in said("data2") and json.loads(n.sh("/usr/lib/feather/disks list"))["modes"] == [], f"{why()}")
+
+
+def set_up(n, b, mode, devs, word):
+    """Disks are set up with this word, as the page does it, up to the end -> what it says"""
+    said = json.dumps(b.do("disks", "plan", mode, *devs))
+    code, j = b.ask("/api/do", [("a", "disks"), ("a", "create"), ("a", re.search(r'token\W+([0-9a-f]{8,})', said).group(1)), ("a", word), ("s", PW)], 400)
+    if j.get("ok"):
+        check(n.wait(lambda: '"run"' not in json.dumps(b.ask("/api/live")[1].get("job", "")), 400, 2), f"{b.ask('/api/live')}")
+    return said + json.dumps(j) + json.dumps(b.ask("/api/live")[1].get("job", ""))
+
+
+@test("Two separate disks, and one of them is gone: the folders on the other one stay open, nothing is written in its place, and a new disk can take it")
+def separate_alone(s):
+    """Before, nobody reached the folders on the second disk without the first one, and there was no way back to two"""
+    n = s.fresh("alone")
+    n.seed_flash(s.seed())
+    pair, me, folder, names = [s.disk(f"{x}.img", serial=f"OLD{x}") for x in "ab"], f"robin%{PW}", ("/srv/data", "/srv/data2"), ("First", "Second")
+
+    def start(disks):
+        if n.starts:
+            n.ssh("reboot")
+            check(n.ended(300), "no restart")
+        n.start(image=s.image, settings="flash", disks=disks)
+        s.up(600)
+        return owner(n)
+
+    def opened(b, name):
+        """What the page gets when somebody opens this folder"""
+        q = urllib.request.Request(b.base + "/api/files", data=f"do=list&path={name}".encode(), headers={"Cookie": b.cookie, "Origin": b.base, "X-Feather-Token": b.token})
+        try:
+            with urllib.request.urlopen(q, timeout=120) as r:
+                return r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.read().decode()
+
+    mounts = lambda: {d: n.ssh(f"grep ' {d} ' /proc/self/mountinfo") for d in folder}
+    b = start(pair)
+    set_up(n, b, "separate", ["sda", "sdb"], "ERASE")
+    for i in (0, 1):
+        b.do("share", "add", names[i], *["on=2"] * i, "robin=write")
+        n.sh(f"echo hello {i} > {folder[i]}/{names[i]}/hello; chown feather-files:feather-files {folder[i]}/{names[i]}/hello; sync")
+    b.do("setup", "finish")
+
+    for gone in s.cases((0, 1), lambda i: f"disk {i + 1} is gone"):
+        works, what = 1 - gone, f"disk {gone + 1} is gone"
+        b = start([None if i == gone else d for i, d in enumerate(pair)])
+        why = lambda: f"{what}: {alerts(n)} {n.sh(LIST)} {n.ssh('sv status ksmbd; cat /proc/mdstat; grep srv /proc/mounts; dmesg | tail -20')}"
+        # The message: which one it is, which one works, and what to do. A single disk has the number of the first bay in the emulator, whichever it is in
+        good = n.sh("/usr/lib/feather/disk-name known sda")
+        bad = {"Disk 1": "Disk 2", "Disk 2": "Disk 1"}[short(good)]
+        says = f"data{'2' * gone}: {bad} is missing or does not work. The folders on it cannot be opened. {good} works, and its folders can be used as always. 1. Shut the NAS down, push {bad} in firmly"
+        check(n.wait(lambda: alerts(n).startswith(says), 60, 2) and alerts(n).endswith(f"Leave {short(good)} in the NAS and do not erase it."), why())
+        scan = json.loads(n.sh(LIST))
+        check((scan["data"], scan["mode"], scan["modes"]) == ("half", "separate", []), why())
+        # Two times: also when the file server has been restarted
+        for _ in range(2):
+            check(n.wait(lambda: "NT_STATUS" not in n.smb("get hello back.txt", user=me, share=names[works]) and n.code == 0, 60, 2), why())
+            check(open(os.path.join(n.work, "back.txt")).read() == f"hello {works}\n", why())
+            out = n.smb("put back.txt lost", user=me, share=names[gone])
+            check(n.code != 0 and "NT_STATUS" in out, f"{what}: its folder is open: {out}")
+            n.sh("sv -w 45 restart ksmbd", seconds=100)
+        check("hello" in opened(b, names[works]), f"{what}: {opened(b, names[works])}")
+        check("is missing or does not work. The page Disks says what to do." in opened(b, names[gone]), f"{what}: {opened(b, names[gone])}")
+        # Nobody can write where the other one was, also not root. It would be in memory, and gone with the next start
+        for cmd in (f"mkdir {folder[gone]}/x", f"echo x > {folder[gone]}/x", "mkdir /srv/x"):
+            n.ssh(cmd)
+            check(n.code != 0 and "Read-only" in n.err, f"{what}, {cmd}: {n.code} {n.err}")
+        if gone == 0:  # the programs for Downloads and Tailscale are kept on the first one
+            out = n.ssh("/usr/lib/feather/part open torrents 2>&1")
+            check(n.code != 0 and "missing or does not work" in out, f"{what}: a part: {n.code} {out}")
+        code, j = b.ask("/api/do", [("a", x) for x in ("share", "add", "There", "on=2", "robin=write")])
+        check(bool(j.get("ok")) == (works == 1), f"{what}: a folder on the second disk: {j}")
+        b.do("share", "add", f"New {works}", "robin=write")
+        check(exists(n, f"{folder[works]}/New {works}") and n.sh(f"ls -A {folder[gone]}") == "", why())
+        b.do("share", "remove", "There") if works == 1 else None
+
+        # A new one in its place: with the same word as everywhere, and the other one does not notice it
+        old, pair[gone] = pair[gone], s.disk(f"new{gone}.img", serial=f"NEW{gone}")
+        b = start(pair)
+        before, dev, server = mounts(), "sdb" if gone else "sda", n.sh("pidof ksmbd.mountd")
+        check(before[folder[gone]] == "" and before[folder[works]] != "", why())
+        said = set_up(n, b, "repair", [dev], "erase it")
+        check("Type ERASE" in said and mounts() == before and pair[gone].read(AREA_END, 2048).strip(b"\0") == b"", f"{what}: erased without the word: {said}")
+        said = set_up(n, b, "repair", [dev], "ERASE")
+        check('"state": "done"' in said and mounts()[folder[works]] == before[folder[works]] and mounts()[folder[gone]] != "", f"{said} {why()}")
+        check(n.wait(lambda: alerts(n) == "", 60, 2) and json.loads(n.sh(LIST))["data"] == "ok", why())
+        check(n.sh(f"cat {folder[works]}/{names[works]}/hello") == f"hello {works}" and n.sh("pidof ksmbd.mountd") == server, f"copies to the other disk were cut off: {why()}")
+        b.do("share", "add", f"Fresh {gone}", *["on=2"] * gone, "robin=write")
+        n.smb("put back.txt first", user=me, share=f"Fresh {gone}")
+        check(n.code == 0 and exists(n, f"{folder[gone]}/Fresh {gone}/first"), why())
+
+        # The old one comes back. It has files, so one word is not enough, and it is not touched
+        content = old.digest(AREA_END)
+        b = start([old if i == gone else d for i, d in enumerate(pair)])
+        said = set_up(n, b, "repair", [dev], "ERASE")
+        check("ERASE MY FILES" in said and '"state": "done"' not in said, f"{what}: the old disk: {said}")
+        n.ssh(f"/usr/lib/feather/disks replace {dev}", seconds=100)
+        check(n.code != 0 and "ERASE MY FILES" in n.err, f"{what}: the script has erased: {n.code} {n.err}")
+        check(old.digest(AREA_END) == content, f"{what}: something has changed on the old disk")
+        b = start(pair)
+        check(alerts(n) == "" and all(mounts().values()) and exists(n, f"{folder[gone]}/Fresh {gone}/first"), f"{what}, after a restart: {why()}")
 
 
 @test("Both disks are gone for a moment, and one is back 12 seconds after the other: still one mirror, also after a restart")

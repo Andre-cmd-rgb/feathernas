@@ -538,7 +538,7 @@ unshared() {
 	done | sort -u | head -n 20 | join
 }
 folders() {
-	[ -s $run/settings.merged ] && mountpoint -q /srv/data || return 0
+	[ -s $run/settings.merged ] && { mountpoint -q /srv/data || mountpoint -q /srv/data2; } || return 0
 	x=$(unshared)
 	while read -r f; do
 		[ -n "$x" ] && [ -s "/etc/feather/notes/$f" ] || continue
