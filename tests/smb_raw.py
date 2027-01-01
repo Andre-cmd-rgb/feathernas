@@ -10,6 +10,7 @@
   smb_raw.py PORT USER%PASSWORD SHARE inside     copies inside one file, by the server, where old and new place overlap
   smb_raw.py PORT USER%PASSWORD SHARE encrypted  somebody with encryption who has to wait for a lock
   smb_raw.py PORT USER%PASSWORD SHARE copy       the server copies source.bin to copy.bin, 1 MB at a time
+  smb_raw.py PORT USER%PASSWORD SHARE behind     writes behind the end of what a file can have
 Prints one line of JSON.
 """
 import json
@@ -234,7 +235,19 @@ def copy(*who):
     return {"status": 0, "chunks_before": at >> 20}
 
 
+def behind(*who):
+    a = Client(*who)
+    f, most = a.open("behind.bin", READ_WRITE, 5), 0xfffffff0000
+    answers = []
+    for at in (most - 8, most, (1 << 63) - 8, 1 << 63, (1 << 64) - 8):
+        try:
+            answers.append(a.write(f, at, b"featherN"))
+        except Exception:  # impacket has its own for a timeout
+            answers.append(None)
+    return {"answers": answers, "after": a.write(f, 0, b"featherN"), "content": a.read(f, 0, 100).decode("latin1")}
+
+
 if __name__ == "__main__":
     port, login, share, what = sys.argv[1:]
     print(json.dumps({"locks": locks, "cancels": cancels, "refused": refused, "sessions": sessions, "signing": signing, "inside": inside,
-                      "encrypted": encrypted, "copy": copy}[what](int(port), *login.split("%", 1), share)))
+                      "encrypted": encrypted, "copy": copy, "behind": behind}[what](int(port), *login.split("%", 1), share)))

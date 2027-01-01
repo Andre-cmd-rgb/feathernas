@@ -1,0 +1,65 @@
+From 22bdb99a1f65fc8284ddd0967a1d9eee7ddf3a93 Mon Sep 17 00:00:00 2001
+From: Namjae Jeon <linkinjeon@kernel.org>
+Date: Sun, 5 Jul 2026 00:13:18 +0900
+Subject: [PATCH] ksmbd: validate SMB2 write offsets
+
+commit df35438ba9d5687335a405418772b6cd30383687 upstream.
+
+A write behind the largest size of a file is answered with an error, like
+any other one that cannot be done. A client waits for an answer until it
+gives up.
+
+[feathernas: backport to 6.18]
+
+Signed-off-by: Namjae Jeon <linkinjeon@kernel.org>
+---
+ fs/smb/server/smb2pdu.c | 22 ++++++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index 7b49579..e154750 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -55,6 +55,9 @@ static void __wbuf(struct ksmbd_work *work, void **req, void **rsp)
+ 
+ #define WORK_BUFFERS(w, rq, rs)	__wbuf((w), (void **)&(rq), (void **)&(rs))
+ 
++/* MAXFILESIZE in [MS-FSA] 2.1.5.3 Server Requests a Write. */
++#define SMB2_MAX_FILE_SIZE		0xfffffff0000ULL
++
+ /**
+  * check_session_id() - check for valid session id in smb header
+  * @conn:	connection instance
+@@ -7580,8 +7583,10 @@ int smb2_write(struct ksmbd_work *work)
+ 	}
+ 
+ 	offset = le64_to_cpu(req->Offset);
+-	if (offset < 0)
+-		return -EINVAL;
++	if (offset < 0) {
++		err = -EINVAL;
++		goto out;
++	}
+ 	length = le32_to_cpu(req->Length);
+ 
+ 	if (req->Channel == SMB2_CHANNEL_RDMA_V1 ||
+@@ -7595,6 +7600,19 @@ int smb2_write(struct ksmbd_work *work)
+ 		length = le32_to_cpu(req->RemainingBytes);
+ 	}
+ 
++	if (length) {
++		u64 end = (u64)offset + length;
++
++		if (end > SMB2_MAX_FILE_SIZE) {
++			err = -EINVAL;
++			goto out;
++		}
++		if (end == SMB2_MAX_FILE_SIZE) {
++			err = -EFBIG;
++			goto out;
++		}
++	}
++
+ 	if (is_rdma_channel == true) {
+ 		unsigned int ch_offset = le16_to_cpu(req->WriteChannelInfoOffset);
+ 

@@ -3212,6 +3212,10 @@ def server_limits(s):
     check(r == {"wrong": {}, "copies": 8}, f"copies inside one file, damaged pages for each: {r}")
     r = raw("encrypted")
     check(r == {"has": 0, "wait": 0x103, "unlock": 0, "then": 0, "in_clear_text": 0}, f"somebody with encryption who has to wait for a lock: {r}")
+    n.sh("dmesg -c > /dev/null")
+    r = raw("behind")
+    check(r == {"answers": [0xc000007f] + [0xc000000d] * 4, "after": 0, "content": "featherN"}, f"writes behind the end of what a file can have: {r}")
+    check("WARNING" not in n.sh("dmesg"), f"the kernel complains about a write: {n.sh('dmesg')[-800:]}")
     # Many tries at a folder of somebody else, on one connection, and then the own folder
     n.sh("printf '\\n[Other]\\n\\tpath = /srv/data/Files\\n\\tvalid users = nobody-here\\n' >> /etc/ksmbd/ksmbd.conf; ksmbd.control --reload; /usr/lib/feather/sharing")
     out = n.smb("; ".join(["tdis"] + ["tcon Other"] * 70 + ["tcon Files", "ls"]))
