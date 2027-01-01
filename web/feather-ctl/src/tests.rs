@@ -1712,6 +1712,16 @@ mod with_programs {
         assert_eq!(t.run("disks|retry", "").unwrap_err(), long);
         t.tool("/usr/lib/feather/disks", "case $1 in retry) echo 'mdadm: something else' >&2; exit 1 ;; esac");
         assert!(!t.run("disks|retry", "").unwrap_err().contains("eplace"));
+        // Not behind a repair that takes hours: it would hold up everything else. Another job is no reason
+        t.tool("/usr/lib/feather/disks", "case $1 in retry) echo again >> $R/calls ;; esac");
+        let job = t.0.try_lock("job").unwrap().unwrap();
+        t.put("/run/feather/job.json", r#"{"name":"disks","state":"run","text":"Opening your data"}"#);
+        let said = t.run("disks|retry", "").unwrap_err();
+        assert!(said.contains("busy: Opening your data") && !t.calls().contains(&"again".to_string()), "{said}");
+        t.put("/run/feather/job.json", r#"{"name":"usb","state":"run","text":"Copying"}"#);
+        t.run("disks|retry", "").unwrap();
+        assert!(t.calls().contains(&"again".to_string()));
+        drop(job);
     }
 
     #[test]

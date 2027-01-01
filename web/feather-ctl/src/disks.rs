@@ -206,6 +206,12 @@ pub fn adopt(env: &Env, id: &str) -> Res<String> {
 
 /// Gives a disk that had stopped working another chance. Erases nothing.
 pub fn retry(env: &Env) -> Res<String> {
+    // While disks are opened or set up, their script has its lock, and a repair can take hours. Everything else, also the button, would wait
+    // for this one meanwhile
+    let of_disks = |j: Json| j.get("name").as_str() == Some("disks") && j.get("state").as_str() == Some("run");
+    if env.read(job::FILE).and_then(|t| Json::parse(&t)).is_some_and(of_disks) && job::busy(env) {
+        return Err(format!("{}: {}. Try again when it is done.", job::BUSY, job::running(env)).into());
+    }
     let r = env.run("disks", &["retry"], Duration::from_secs(120)).ok_or(NOT_READY)?;
     after(env);
     if r.ok() { Ok(String::new()) } else { Err(r.why("The disk was not taken back yet. The page Disks says what to do.")) }

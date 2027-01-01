@@ -18,7 +18,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **A new shared folder is still there after a power cut** right behind it. Its name could be in the list, but not the folder on the disk.
 - **The list of deleted things opens** also with a very deep folder in the recycle bin.
 - **Opening disks with damaged files takes as long as the repair needs.** After ten minutes the page said that it had failed, and the files stayed
-  closed, although the repair went on.
+  closed, although the repair went on. "Try again" for a disk says meanwhile that the NAS is busy, and holds up nothing else.
 - **Nothing stays behind under a hidden name** if "Replace" is interrupted, by somebody else or by a power cut. Such a file is beside the other one,
   with a number behind its name.
 - **A download without a name of its own arrives complete.** Some torrents name only their files. Just one of these came into your folder, the page said
