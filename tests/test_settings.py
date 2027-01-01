@@ -171,6 +171,10 @@ mountpoint() { [ -d "$2" ]; }
         except OSError:
             return None
 
+    def made(self, name):
+        """When it was written. feather-board beeps for a message that is newer than the last one"""
+        return os.stat(f"{self.t}/{name}").st_mtime_ns
+
     def text(self, name):
         return (self.read(name) or b"").decode().strip()
 
@@ -970,8 +974,10 @@ def unread():
         b = n.read("dev/sda"), n.read("dev/sdb")
         check(f"no block can be read: it says so ({len(what)})", (n.restart(), "cannot be read" in n.text("run/feather/alerts/settings-unread-sdb"), n.read("run/feather/alerts/settings-unread-sda")), ("loaded", True, None))
         check("  forget does nothing", (n.run("forget"), "Nothing was done" in n.out, b == (n.read("dev/sda"), n.read("dev/sdb")), n.text("run/feather/settings")), (1, True, True, "loaded"))
+        made = n.made("run/feather/alerts/settings-unread-sdb")
         n.set("two")
         check("  still there after a change", (n.read("run/feather/alerts/settings-unread-sdb") is not None, values(n, "sda")), (True, [b"two"]))
+        check("  and it is the same message: the NAS does not beep for it again", n.made("run/feather/alerts/settings-unread-sdb"), made)
         n.noread()
         check("  it can be read again: the message goes, and it gets the settings", (n.set("three"), n.read("run/feather/alerts/settings-unread-sdb"), values(n, "sda", "sdb")), (0, None, [b"three"] * 2))
         n.close()
@@ -1033,6 +1039,8 @@ def choice():
         return n
     n = other()
     check("a disk with other files", n.read("run/feather/alerts/other-files-sdb") is not None)
+    made = n.made("run/feather/alerts/other-files-sdb")
+    check("  a change makes no new message of it", (n.set("x"), n.set("two"), n.made("run/feather/alerts/other-files-sdb")), (0, 0, made))
     code = n.run("facts", "sdb")
     note = n.text("etc/feather/notes/settings-sdb")
     check("  its files are chosen: what it knows is here before they are opened", (code, n.text("etc/feather/kept-disks"), n.text("etc/feather/catching-up"), n.read("etc/feather/compare"), n.text("etc/feather/disks-refused")), (0, "WD-1 1798000001\nWD-2 1798000003 part\nWD-5 1798000005 whole", "WD-4 1798000004", b"", "1798000002\nfilling"))

@@ -79,19 +79,22 @@ own_places() {
 	done
 }
 places() { # where "save" may write: not over settings in a format that only a newer version can read
-	rm -f /run/feather/alerts/settings-newer /run/feather/alerts/settings-unread-* /run/feather/alerts/other-files-*
 	: > $tmp/apart
+	: > $tmp/told
 	for d in $(bays); do [ -n "$(verdict "$d")" ] || unread "disk:$d"; done # nobody could read whose disk it is
 	for p in $(own_places); do
 		if ! readable "$p"; then unread "$p"
-		elif newer "$p"; then say alerts/settings-newer "$(name_of "$p") has settings from a newer version of featherNAS. They are not used and not changed, and nothing new is stored there. Update the NAS to use them."
+		elif newer "$p"; then tell settings-newer "$(name_of "$p") has settings from a newer version of featherNAS. They are not used and not changed, and nothing new is stored there. Update the NAS to use them."
 		elif apart "$p"; then
 			echo "$p" >> $tmp/apart
-			say "alerts/other-files-${p#*:}" "$(name_of "$p") has settings and files of its own, from another use of this NAS. They are not in use, and nothing on it is changed. To use them, shut the NAS down, take the other disk out and start it again. If you do not need them any more, erase this disk on the page Disks."
+			tell "other-files-${p#*:}" "$(name_of "$p") has settings and files of its own, from another use of this NAS. They are not in use, and nothing on it is changed. To use them, shut the NAS down, take the other disk out and start it again. If you do not need them any more, erase this disk on the page Disks."
 		else echo "$p"; fi
 	done
+	for f in /run/feather/alerts/settings-newer /run/feather/alerts/settings-unread-* /run/feather/alerts/other-files-*; do grep -qxF "${f##*/}" $tmp/told || rm -f "$f"; done
 }
-unread() { say "alerts/settings-unread-${1#*:}" "$(name_of "$1") cannot be read at the place of its settings. There may be newer ones, so nothing is stored there. Restart the NAS. If this message comes back, replace the disk."; }
+# What is still true keeps its file as it is: the NAS beeps for each new one
+tell() { echo "$1" >> $tmp/told; [ "$2" = "$(cat "$run/alerts/$1" 2> /dev/null)" ] || say "alerts/$1" "$2"; }
+unread() { tell "settings-unread-${1#*:}" "$(name_of "$1") cannot be read at the place of its settings. There may be newer ones, so nothing is stored there. Restart the NAS. If this message comes back, replace the disk."; }
 chosen() { case $1 in disk:*) grep -qx "$(number_of "${1#disk:}")" $run/settings.taken 2> /dev/null ;; *) return 1 ;; esac; } # place: by a person, see "take"
 readable() { # place: could both blocks be read once in this start? A block that gives an error is not an empty one: it may be the newest
 	case $1 in disk:*) place_id=$(number_of "${1#disk:}") ;; *) place_id=$1 ;; esac
