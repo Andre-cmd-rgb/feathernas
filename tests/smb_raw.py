@@ -9,6 +9,7 @@
   smb_raw.py PORT USER%PASSWORD SHARE signing    requests with and without a signature
   smb_raw.py PORT USER%PASSWORD SHARE inside     copies inside one file, by the server, where old and new place overlap
   smb_raw.py PORT USER%PASSWORD SHARE encrypted  somebody with encryption who has to wait for a lock
+  smb_raw.py PORT USER%PASSWORD SHARE copy       the server copies source.bin to copy.bin, 1 MB at a time
 Prints one line of JSON.
 """
 import json
@@ -219,7 +220,21 @@ def encrypted(*who):
     return {"has": has, "wait": wait, "unlock": a.answer()[0], "then": b.answer()[0], "in_clear_text": b.clear}
 
 
+def copy(*who):
+    a = Client(*who)
+    source, to = a.open("source.bin", 0x120089, 1), a.open("copy.bin", READ_WRITE, 5)
+    size = struct.unpack("<Q", a.ask(s3.SMB2_QUERY_INFO, struct.pack("<HBBIHHIII16s", 41, 1, 5, 24, 0, 0, 0, 0, 0, source))[1][16:24])[0]
+    at = 0
+    while at < size:
+        n = min(1 << 20, size - at)
+        status, done = a.copy(source, to, [(at, at, n)])
+        if (status, done) != (0, n):
+            return {"status": status, "asked": n, "copied": done, "chunks_before": at >> 20}
+        at += n
+    return {"status": 0, "chunks_before": at >> 20}
+
+
 if __name__ == "__main__":
     port, login, share, what = sys.argv[1:]
     print(json.dumps({"locks": locks, "cancels": cancels, "refused": refused, "sessions": sessions, "signing": signing, "inside": inside,
-                      "encrypted": encrypted}[what](int(port), *login.split("%", 1), share)))
+                      "encrypted": encrypted, "copy": copy}[what](int(port), *login.split("%", 1), share)))

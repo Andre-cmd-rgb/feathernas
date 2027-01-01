@@ -1,0 +1,82 @@
+From b625ddce0af5df8a01bd132a3133a35ddccdbd74 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 11:12:39 +0000
+Subject: [PATCH] ksmbd: do not call a chunk copied that is only partly there
+
+vfs_copy_file_range() stops early when the disk gets full, and says how
+much it has copied. ksmbd counted such a chunk as done and answered
+without an error: only the number of bytes was too small. A successful
+COPYCHUNK means that every chunk was copied (MS-SMB2 3.3.5.15.6), so a
+client that looks at nothing else has a file that is cut off.
+
+Go on with the rest. Then the client gets the reason, "disk full". Mainline
+of 31 December 2026 has the same fault.
+
+Tested with a copy of 1 MB and room for a part of it: it was "success" with
+401408 bytes, now it is STATUS_DISK_FULL.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_017gZxQSn8ey74pyhUG5nQG8
+---
+ fs/smb/server/vfs.c | 37 ++++++++++++++++++++++++++++++-------
+ 1 file changed, 30 insertions(+), 7 deletions(-)
+
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index 6d3e387..9695ef0 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -2002,6 +2002,32 @@ out:
+ 	return ret;
+ }
+ 
++/*
++ * vfs_copy_file_range() may stop early, for example because the disk is full.
++ * Go on until everything is there or an error says why not.
++ */
++static int ksmbd_vfs_copy_whole_range(struct file *src_file,
++				      struct file *dst_file,
++				      loff_t src_off, loff_t dst_off,
++				      size_t len)
++{
++	while (len) {
++		ssize_t ret = vfs_copy_file_range(src_file, src_off, dst_file,
++						  dst_off, len, 0);
++
++		if (ret == -EOPNOTSUPP || ret == -EXDEV)
++			ret = vfs_copy_file_range(src_file, src_off, dst_file,
++						  dst_off, len,
++						  COPY_FILE_SPLICE);
++		if (ret <= 0)
++			return ret ? ret : -EIO;
++		src_off += ret;
++		dst_off += ret;
++		len -= ret;
++	}
++	return 0;
++}
++
+ static bool ksmbd_vfs_copy_range_valid(loff_t offset, size_t len)
+ {
+ 	return offset >= 0 && (loff_t)len <= MAX_LFS_FILESIZE - offset;
+@@ -2079,17 +2105,14 @@ int ksmbd_vfs_copy_file_ranges(struct ksmbd_work *work,
+ 							 dst_fp->filp, src_off,
+ 							 dst_off, len);
+ 		else
+-			ret = vfs_copy_file_range(src_fp->filp, src_off,
+-					dst_fp->filp, dst_off, len, 0);
+-		if (ret == -EOPNOTSUPP || ret == -EXDEV)
+-			ret = vfs_copy_file_range(src_fp->filp, src_off,
+-						  dst_fp->filp, dst_off, len,
+-						  COPY_FILE_SPLICE);
++			ret = ksmbd_vfs_copy_whole_range(src_fp->filp,
++							 dst_fp->filp, src_off,
++							 dst_off, len);
+ 		if (ret < 0)
+ 			return ret;
+ 
+ 		*chunk_count_written += 1;
+-		*total_size_written += ret;
++		*total_size_written += len;
+ 	}
+ 	return 0;
+ }

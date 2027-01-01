@@ -3382,6 +3382,7 @@ def full(s):
     n = s.mirror()
     src = os.path.join(n.work, "src.bin")
     want = rnd_file(src, 24 << 20, 1)
+    n.sh("cd /srv/data/Files; chpst -u feather-files dd if=/dev/urandom of=source.bin bs=1M count=3 2>/dev/null")
     n.sh("cd /srv/data/Files; k=$(df -k . | awk 'NR == 2{print $4}'); chpst -u feather-files dd if=/dev/zero of=fill bs=1M count=$((k / 1024 - 10)) 2>/dev/null; sync", seconds=600)
     # ksmbd may use the 1 % that ext4 keeps for the system, so it takes a few files until nothing fits. Every
     # file that was accepted without an error must be complete, also after it had to be read from the disk
@@ -3398,9 +3399,17 @@ def full(s):
     for i in good:
         check(n.sh(f"sha256sum /srv/data/Files/big{i}.bin").startswith(want), f"big{i}.bin was accepted but is damaged")
     note("Full disk", f"{len(good)} more file(s) of 24 MB fitted and are complete, then a clear error")
+    # Room for one and a half of the three parts that the NAS copies by itself. ext4 always keeps some blocks for itself
+    n.sh("cd /srv/data/Files; dd if=/dev/zero of=rest bs=1M 2>/dev/null; sync; room=$((384 + $(cat /sys/fs/ext4/md0/reserved_clusters) - $(stat -f -c %f .)));"
+         "truncate -s $(($(stat -c %s fill) - room * 4096)) fill; sync")
+    r = raw_smb(n, "copy")
+    check(r["status"] == 0xc000007f, f"a copy by the NAS itself, without room for all of it: {r}, {n.sh('ls -l /srv/data/Files; df -k /srv/data')}")
     check(json.loads(n.sh("cat /run/feather/board.json"))["fan"], "board service died")
-    out = n.smb("del fill; del big*.bin; put src.bin fits.bin; del fits.bin")
+    out = n.smb("del fill; del rest; del big*.bin; put src.bin fits.bin; del fits.bin")
     check(n.code == 0 and "FULL" not in out, f"after making space: {out}")
+    r = raw_smb(n, "copy")
+    check(r["status"] == 0, f"the same copy with room for it: {r}")
+    n.sh("cmp /srv/data/Files/source.bin /srv/data/Files/copy.bin")
 
 
 # --- Updates ---

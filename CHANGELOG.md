@@ -46,6 +46,7 @@ What people who use or build featherNAS notice. The newest release is at the top
   new place overlapped, some parts of the new place were wrong. Copies from one file to another, as the Explorer makes them, did not have this.
 - **A USB stick with some kinds of damage no longer stops all copies from sticks** until the next restart.
 - **An encrypted connection stays when somebody else uses the same file.** The answer "please wait" came without encryption, and some PCs end the connection then.
+- **Copying a file on the NAS says so if the disk is full.** When the NAS makes such a copy by itself, it could say "done" although the end of the file was missing.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.
