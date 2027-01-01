@@ -520,6 +520,7 @@ for everything else there is [flash-memory.md](flash-memory.md#later).
 | only a newer version | the page: Settings, Updates, Look for updates. That is the same as a new installation: an update replaces the whole system, and nothing of the old one is left except your settings and files |
 | your version finds no updates | write the new one from QTS, below. Begin with step 1 there |
 | the NAS does not start any more | [If an installed NAS no longer starts](#if-an-installed-nas-no-longer-starts) |
+| a new disk, because the only one has died, or both | after step 14: the page Disks offers to begin again. Before it: [New disks, and nothing on them](#new-disks-and-nothing-on-them) |
 | begin with nothing, as on the first day | [the end of this chapter](#begin-with-nothing) |
 
 ### Write a version from QTS
@@ -581,6 +582,25 @@ cable straight from the PC.
 The other steps of the installation are not needed: the settings of the start program are there already, and so are your disks. If they are
 [from before v1.0.0](#newer-settings-for-an-installed-nas) and there is no second copy, one power cut during a start brings QNAP's page. Then
 set nothing up there, unplug the NAS and plug it in again.
+
+### New disks, and nothing on them
+Only before step 14, and only if **no disk with featherNAS is left that works**: the only one has died, or both. Then the NAS starts QTS from its flash memory. If one still
+works, featherNAS starts from it, and its page Disks says what to do. **Nobody has done this on a real NAS yet.** Each step has been done by itself, in the
+installation, but not with a flash memory that has our settings already.
+
+**This is the one time that you set something up on QNAP's page**, and it erases every disk that is in the NAS. You need `~/nas-backup` from the first installation. Without it, stop
+and ask.
+
+1. Switch the NAS off and take out **every** old disk, also one that only seems to be dead. Keep them until the end. Push in the new ones. They must be empty: one that was in a QNAP before has to be
+   [wiped on another computer](#wipe-a-qnap-disk-on-another-computer) first. Connect the NAS straight to the PC, without internet, and switch it on.
+2. On QNAP's page, set up the disks. If it wants to load or install another version of QTS, say no: that writes into the flash memory, and nobody has looked at what it does with our
+   settings. If it goes no further without that, stop and ask.
+3. Restart QTS. Then [step 1](#1-open-a-door-into-qts), **but never step 2**: your `~/nas-backup` is the only original. If step 1 shows another version or other numbers than it
+   should, stop and ask. Nobody knows whether QTS makes the same partitions on a disk of another size. Nothing is broken then: the scripts refuse such a disk as well.
+4. Step 3 for the system that you want. Then the bundle and the commands of [Write a version from QTS](#write-a-version-from-qts), its steps 1 and 4, three minutes after the start of QTS.
+   `preflight.sh` would only say that the flash memory is not the original one any more, and steps 7 to 9 are not needed: the settings of the start program are there already.
+5. Go on with [step 10](#10-start-feathernas) at "You now have 15 minutes". Login, name and folders were on the old disks as well, so all of it begins anew. If nobody confirms it, QTS comes back, as in the
+   installation.
 
 ### Begin with nothing
 This needs a system with your SSH key. Without one, delete folders and people on the page.

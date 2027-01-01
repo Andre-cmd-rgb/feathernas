@@ -181,7 +181,7 @@ only_reads() { # md: what to say about a disk that "disks" has opened for readin
 		return
 	fi
 	who="disk with your files${name:+, $name,}"
-	steps="1. Copy your files to another computer now. What cannot be copied is damaged, leave it out. 2. Shut the NAS down and put a new disk in its place. 3. Set the NAS up again, see the installation guide, and copy your files back. Keep the old disk until you have seen that everything is there."
+	steps="1. Copy your files to another computer now. What cannot be copied is damaged, leave it out. 2. Shut the NAS down and put a new disk in its place. 3. Start it. If the page of featherNAS comes, its page Disks offers to begin again with the new disk. If a page of QNAP comes, set nothing up there before you have read \"New disks, and nothing on them\" in the installation guide. 4. Copy your files back. Keep the old disk until you have seen that everything is there."
 	case $(value "$run/only-read-$1") in
 	unread) echo "Some places on the $who cannot be read. So that nothing gets lost, it is opened for reading only. $steps" ;;
 	damaged) echo "The $who is damaged and could not be repaired. What is still there is opened for reading only. $steps" ;;
