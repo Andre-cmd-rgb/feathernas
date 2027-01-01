@@ -670,14 +670,6 @@ function noUpdates() {
   return { text, late: now - (u.failing || u.worked || conf.conf?.built || now) > 14 * 86400 };
 }
 
-const retry = d => sure('Try ' + (d ? bayName(d) : 'the disk') + ' again?', (d ? onLabel(d) : 'It') + ' has failed once. It is safer to replace it.', 'Try again', async shut => {
-  const r = await change(['disks', 'retry']);
-  if (!r.ok) return r.text;
-  await refresh();
-  shut();
-  say(r.text || 'The disk is in use again.', r.text ? 'info' : 'good');
-  poll();
-});
 const halves = t => { const i = t.indexOf('. '); return i < 0 ? [t.replace(/\.$/, ''), ''] : [t.slice(0, i), t.slice(i + 2)]; };
 
 // Everything that is known ends with the sign-in. Every restart of the NAS ends that as well, and after it the NAS counts from 0
@@ -1238,7 +1230,7 @@ function disks() {
       const [title, text, more] = vacant(bay);
       return h('section', { class: 'card tray vacant' }, h('div', { class: 'name' }, pic('disks'), h('div', { class: 'grow' }, h('h2', {}, title), h('small', { class: 'bay' }, bayAt(bay)))), h('p', { class: 'soft' }, text), more);
     }), others),
-    h('div', { class: 'col' }, help(gone, fresh, missing, alone, keep), storage(), mirror(), sticks()))];
+    h('div', { class: 'col' }, (keep || gone || fresh || missing && !alone) && steps(gone, fresh, missing, alone, keep), storage(), mirror(), sticks()))];
 }
 const bayAt = bay => bay > 2 ? '' : sideOf(bay) ? sideOf(bay) + ' bay' : 'bay ' + bay;
 // Files of ours that are not in use now. To erase them is not beside the button that keeps them
@@ -1248,34 +1240,16 @@ const adopt = async d => {
   return r.ok;
 };
 const hidden = b => h('details', { class: 'slim gap' }, h('summary', {}, 'I do not need my files any more', pic('down')), h('div', { class: 'acts' }, b));
-// One step after the other, for somebody who has never done it
-function help(gone, fresh, missing, alone, keep) {
-  const card = (...kids) => h('section', { class: 'card' }, h('h2', {}, 'What to do now'), kids);
-  const at = bay => 'disk ' + bay + (sideOf(bay) && ', at the ' + sideOf(bay));
-  const use = () => button('Use this disk', () => { eraser('repair', [fresh.dev]); }, 'main', { id: 'repair' });
-  // The NAS knows which files and since when, and its message has the steps. They must be the same ones here, and nothing beside them
-  if (keep) {
-    // "Disk 1. 2. Shut": the number of a step comes after a full stop
-    const list = keep.split(/\. [1-9]\. /).slice(1).map(t => t.replace(/\.?$/, '.'));
-    return card(h('p', { class: 'soft' }, keep.split(/ 1\. /)[0]), list.length > 0 && h('ol', { class: 'steps' }, list.map(t => h('li', {}, h('span', {}, t)))), fresh && use());
-  }
-  const old = fresh && conf.scan.disks.find(d => d.dev === fresh.dev && d.files);
-  if (old && old.state === 'unknown') return card(h('p', { class: 'soft' }, bayName(fresh) + ' cannot be read at an important place, and may have files. Restart the NAS first.'),
-    hidden(button('Erase this disk', () => { eraser('repair', [fresh.dev]); })));
-  if (old) return card(h('p', { class: 'soft' }, bayName(fresh) + ' has files that are not in use. To see them, start the NAS with it alone.'),
-    alone && button('Open its files', () => adopt(old), 'main'), hidden(button('Erase this disk', () => { eraser('repair', [fresh.dev]); })));
-  if (fresh) return card(h('p', { class: 'soft' }, bayName(fresh) + ' is not in use yet. ' + (alone ? 'It can keep a second copy of everything.' : 'It can take the place of the missing one.')),
-    use());
-  const other = inside().find(d => d !== gone && d.bay !== missing), size = other ? label(other.bytes) + ' or larger, until it clicks.' : 'Until it clicks.';
-  // About 100 MB/s
-  const hours = other && Math.max(1, Math.round(other.bytes / 1e8 / 3600));
-  const back = [h('b', {}, 'Come back to this page'), h('small', {}, 'It asks you once, then copies everything by itself' + (hours ? ': about ' + many(hours, 'hour') + ', longer while you use it.' : '.'))];
-  const steps = list => h('ol', { class: 'steps' }, list.map(kids => h('li', {}, h('span', {}, kids))));
-  // The number on the label is the last word: nobody should take out the good one
-  const onLabel = d => d?.health?.serial ? 'Look at its label: the serial number ends in ' + d.health.serial.slice(-4) + '. ' : '';
-  if (gone) return card(steps([[h('b', {}, 'Pull out ' + at(gone.bay)), h('small', {}, onLabel(gone) + 'The NAS can stay on.' + (other ? ' Your files are safe on disk ' + other.bay + '.' : ''))], [h('b', {}, 'Push in a new disk'), h('small', {}, size)], back]),
-    button('Try the old disk again', () => { retry(gone); }, '', { id: 'again' }));
-  return missing && !alone && card(steps([[h('b', {}, 'Push in a new ' + at(missing)), h('small', {}, size + ' The NAS can stay on.')], back]));
+// Asks for a script until it has come, and then never again
+const once = go => { let on; return () => on ||= go().then(why => { if (why) on = null; return why; }); };
+// The steps for a disk that is missing, new or dead are a script of their own, repair.js
+let repair = null;
+const needRepair = once(() => bring('/repair-@MORE@.js', () => repair));
+function steps(...what) {
+  if (repair) return repair(...what);
+  const card = h('section', { class: 'card' }, h('h2', {}, 'What to do now'));
+  needRepair().then(why => { why ? card.append(h('p', { class: 'soft' }, why === 'old' ? 'This page is from before an update.' : SILENT), button('Load the page again', () => location.reload())) : card.replaceWith(repair(...what)); });
+  return card;
 }
 function storage() {
   const rows = h('div');
@@ -2034,8 +2008,6 @@ async function download(all, path = F.path) {
 // Pictures, videos and texts open in a window over the page. It is a script of its own, viewer.js, which comes when somebody opens
 // the first one
 let viewer = null;
-// Asks for a script until it has come, and then never again
-const once = go => { let on; return () => on ||= go().then(why => { if (why) on = null; return why; }); };
 const needViewer = once(() => bring('/viewer-@MORE@.js', () => viewer));
 async function see(r) {
   const { path } = F, why = await needViewer();

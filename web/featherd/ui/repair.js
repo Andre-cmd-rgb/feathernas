@@ -1,0 +1,42 @@
+// What to do with a disk that is missing, new or dead: the card at the top of the right side on the page Disks. A script of its own, because on
+// most days nobody needs it. app.js loads it, and calls `repair`
+{
+  const retry = d => sure('Try ' + (d ? bayName(d) : 'the disk') + ' again?', (d ? onLabel(d) : 'It') + ' has failed once. It is safer to replace it.', 'Try again', async shut => {
+    const r = await change(['disks', 'retry']);
+    if (!r.ok) return r.text;
+    await refresh();
+    shut();
+    say(r.text || 'The disk is in use again.', r.text ? 'info' : 'good');
+    poll();
+  });
+
+  // One step after the other, for somebody who has never done it
+  repair = (gone, fresh, missing, alone, keep) => {
+    const card = (...kids) => h('section', { class: 'card' }, h('h2', {}, 'What to do now'), kids);
+    const at = bay => 'disk ' + bay + (sideOf(bay) && ', at the ' + sideOf(bay));
+    const use = () => button('Use this disk', () => { eraser('repair', [fresh.dev]); }, 'main', { id: 'repair' });
+    // The NAS knows which files and since when, and its message has the steps. They must be the same ones here, and nothing beside them
+    if (keep) {
+      // "Disk 1. 2. Shut": the number of a step comes after a full stop
+      const list = keep.split(/\. [1-9]\. /).slice(1).map(t => t.replace(/\.?$/, '.'));
+      return card(h('p', { class: 'soft' }, keep.split(/ 1\. /)[0]), list.length > 0 && h('ol', { class: 'steps' }, list.map(t => h('li', {}, h('span', {}, t)))), fresh && use());
+    }
+    const old = fresh && conf.scan.disks.find(d => d.dev === fresh.dev && d.files);
+    if (old && old.state === 'unknown') return card(h('p', { class: 'soft' }, bayName(fresh) + ' cannot be read at an important place, and may have files. Restart the NAS first.'),
+      hidden(button('Erase this disk', () => { eraser('repair', [fresh.dev]); })));
+    if (old) return card(h('p', { class: 'soft' }, bayName(fresh) + ' has files that are not in use. To see them, start the NAS with it alone.'),
+      alone && button('Open its files', () => adopt(old), 'main'), hidden(button('Erase this disk', () => { eraser('repair', [fresh.dev]); })));
+    if (fresh) return card(h('p', { class: 'soft' }, bayName(fresh) + ' is not in use yet. ' + (alone ? 'It can keep a second copy of everything.' : 'It can take the place of the missing one.')),
+      use());
+    const other = inside().find(d => d !== gone && d.bay !== missing), size = other ? label(other.bytes) + ' or larger, until it clicks.' : 'Until it clicks.';
+    // About 100 MB/s
+    const hours = other && Math.max(1, Math.round(other.bytes / 1e8 / 3600));
+    const back = [h('b', {}, 'Come back to this page'), h('small', {}, 'It asks you once, then copies everything by itself' + (hours ? ': about ' + many(hours, 'hour') + ', longer while you use it.' : '.'))];
+    const steps = list => h('ol', { class: 'steps' }, list.map(kids => h('li', {}, h('span', {}, kids))));
+    // The number on the label is the last word: nobody should take out the good one
+    const onLabel = d => d?.health?.serial ? 'Look at its label: the serial number ends in ' + d.health.serial.slice(-4) + '. ' : '';
+    if (gone) return card(steps([[h('b', {}, 'Pull out ' + at(gone.bay)), h('small', {}, onLabel(gone) + 'The NAS can stay on.' + (other ? ' Your files are safe on disk ' + other.bay + '.' : ''))], [h('b', {}, 'Push in a new disk'), h('small', {}, size)], back]),
+      button('Try the old disk again', () => { retry(gone); }, '', { id: 'again' }));
+    return missing && !alone && card(steps([[h('b', {}, 'Push in a new ' + at(missing)), h('small', {}, size + ' The NAS can stay on.')], back]));
+  };
+}

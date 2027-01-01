@@ -33,6 +33,9 @@ page() { # test, style of the result
 	cat featherd/ui/tailscale.css
 	echo '</style><script type="text/plain" id="tailscale-js">'
 	cat featherd/ui/tailscale.js
+	# And the steps for a broken disk
+	echo '</script><script type="text/plain" id="repair-js">'
+	cat featherd/ui/repair.js
 	# And the viewer of the page Folders. tests/ui/viewer.js hands it out
 	echo '</script><style type="text/plain" id="viewer-css">'
 	cat featherd/ui/viewer.css

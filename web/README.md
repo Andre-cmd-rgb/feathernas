@@ -266,7 +266,7 @@ The list at the end of a zip stays in memory, at most 24 MB, enough for some 200
 ### Looking at files
 The window for pictures, videos, texts and Markdown is a script of its own like Downloads (below): `ui/viewer.js` with `viewer.css`, loaded when somebody opens
 the first file or selects the first picture. `SEEN` in `app.js` is the same list as `SHOWN` in `files.rs`, and a unit test compares them.
-What copies from a USB stick (`ui/stick.js`) is another one, and so is the window for Tailscale (`ui/tailscale.js`). The window that asks for a folder (`ui/picker.js` with `picker.css`) is a part of it and of Downloads.
+What copies from a USB stick (`ui/stick.js`) is another one, and so are the window for Tailscale (`ui/tailscale.js`) and the steps for a disk that is missing, new or dead (`ui/repair.js`). The window that asks for a folder (`ui/picker.js` with `picker.css`) is a part of it and of Downloads.
 
 - The NAS only sends the file as it is. Nothing is made smaller there, its processor is too slow for that.
 - One picture is loaded ahead, never more. Whatever is not on the screen any more is stopped, so that the NAS is free again.

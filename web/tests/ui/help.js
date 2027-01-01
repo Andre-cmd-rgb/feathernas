@@ -37,7 +37,7 @@ async function framed([w, h], { zoom = 1, look = 'sunset', dark = true, out = fa
 	// Those in the body: the script of Downloads is in the head, as soon as somebody has opened that page
 	const [its, app] = [0, 1].map(i => document.body.querySelectorAll('script')[i].textContent.replaceAll('location.hash', 'T.hash'));
 	f.style = `position: fixed; inset: 0 auto auto 0; width: ${w / zoom}px; height: ${h / zoom}px; zoom: ${scale}; border: 0`;
-	f.srcdoc = `<!doctype html><html data-look="${look}"><meta charset="utf-8"><style>${css}</style><div id="app"></div><script>${its}</scr` + `ipt><script>T.hash = ''; T.nas.out = ${out}; T.nas.hello.look = '${look}'; T.nas.state.conf.look = '${look}'; T.nas.hello.demo = true;</scr` + `ipt><script>${app}</scr` + 'ipt>' + ['second-css', 'second'].map(i => document.getElementById(i).outerHTML).join('');
+	f.srcdoc = `<!doctype html><html data-look="${look}"><meta charset="utf-8"><style>${css}</style><div id="app"></div><script>${its}</scr` + `ipt><script>T.hash = ''; T.nas.out = ${out}; T.nas.hello.look = '${look}'; T.nas.state.conf.look = '${look}'; T.nas.hello.demo = true;</scr` + `ipt><script>${app}</scr` + 'ipt>' + ['second-css', 'second', 'repair-js'].map(i => document.getElementById(i).outerHTML).join('');
 	document.body.append(f);
 	const W = f.contentWindow;
 	for (let i = 0; i < 100 && !W.document.querySelector('form, nav'); i++) await wait(50);
