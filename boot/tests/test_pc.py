@@ -188,7 +188,7 @@ class Version(unittest.TestCase):
         forms += [self.said(found[1].replace('"', ""), when="1798329599", clock=c) for c in ("100", "2359")]
         forms.append(self.said(re.search(r"^export VERSION=\$\{VERSION:-(.*)\}$", self.read("rootfs/build.sh"), re.M)[1]))
         older = re.findall(r" version=([0-9][^ ]*) ", self.read(".github/scripts/older.sh"))
-        part = re.search(r"VERSION=\$\{3:-([^}]+)\}", self.read(".github/scripts/parts.sh"))
+        part = re.search(r"VERSION=\$\{\d:-([^}]+)\}", self.read(".github/scripts/parts.sh"))
         self.assertTrue(len(older) >= 2 and part)
         forms += older + [part[1]]
         for v in forms:
