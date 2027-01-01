@@ -12,6 +12,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **"Try again" after an Undo that lost the connection** works. The page said "It is too late to undo this", although the Undo was still running.
 - **What you delete while a long list is still loading stays away.** It was deleted, but came back in the list.
 - **The page says why a fifth download at once does not begin.** The browser only showed a failed file with a number as its name.
+- **The page opens by the name of the NAS while it starts**, and says that it starts. Before, this only worked with its address.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.

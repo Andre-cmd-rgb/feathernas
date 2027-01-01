@@ -279,7 +279,9 @@ impl App {
     pub fn answer(&self, r: &Request, ip: IpAddr, local: IpAddr, conn: Option<&mut Conn>) -> (Response, bool) {
         let conf = self.conf();
         let me = conf.get("owner").as_str().unwrap_or("");
-        let name = conf.get("name").as_str().unwrap_or("");
+        // While the NAS starts, only its own file knows the name. Who opens the page by name shall see that it starts
+        let early = if conf == Json::Null { self.system().map(|s| s.read("etc/hostname").trim().to_ascii_lowercase()) } else { None };
+        let name = early.as_deref().or(conf.get("name").as_str()).unwrap_or("");
         let far = self.from_far(local);
         // Once more: a connection can be older than what was switched off
         if !self.lets_in(ip, local) {
@@ -846,6 +848,24 @@ mod tests {
             assert_eq!(s, 503);
             assert!(j.get("text").as_str().unwrap().contains("still starting"), "{j:?}");
         }
+    }
+
+    #[test]
+    fn the_name_of_a_nas_that_starts() {
+        let root = std::env::temp_dir().join(format!("featherd-starts-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/hostname"), "Attic\n").unwrap();
+        let mut b = Browser::new("");
+        b.app = App::new(Source::System(Sys::new(root.clone(), Settings::default())), Settings::default());
+        let status = |path: &str, host: &str| b.send(Request { host: host.into(), ..b.request(Method::Get, path, "") });
+        for host in ["attic", "Attic.local", "attic.lan:80", "192.168.1.5"] {
+            assert_eq!(status("/", host).0, 200, "{host}");
+            assert_eq!(status("/api/hello", host).1.get("phase").as_str(), Some("starting"), "{host}");
+        }
+        for host in ["evil.com", "attic.evil.com", "nas", ""] {
+            assert_eq!(status("/", host).0, 421, "{host}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
