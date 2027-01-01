@@ -704,6 +704,10 @@ impl App {
             "bin" => job(Work::Bin { who: a.who }),
             "get" => {
                 self.can(me, &a.at, Level::Read)?;
+                // The page can say this. A browser would only say that the file is not there
+                if !a.at.is_stick() {
+                    self.kept.sending.take(ip).ok_or(BUSY)?;
+                }
                 let id = new_id()?;
                 keep(&self.kept.tickets, Ticket { id: id.clone(), at: a.at, names: a.names, kind: None });
                 Ok(yes(obj! { "ok": Json::Bool(true), "id": Json::Str(id) }))

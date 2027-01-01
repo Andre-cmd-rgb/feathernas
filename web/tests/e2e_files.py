@@ -731,6 +731,8 @@ for _ in range(4):
 time.sleep(0.5)
 r = send("GET", t)
 ok(r.status == 503 and "retry-after" in r.headers and upload(b"x", "2026", "wait").status == 503, "no more than four files at once for one browser", r.status)
+r = ask("get", "2026", names=["a.txt"])
+ok(r.status == 400 and "still busy" in last(r)["text"] and "id" not in last(r), "and the page hears it before the browser asks for the fifth", r.body)
 start = time.time()
 ok(send("GET", "/api/live").status == 200 and last(ask("list", "2026"))["ok"] and time.time() - start < 5, "the page works meanwhile", time.time() - start)
 ok(not files_open(), "the helper holds nothing open for them", files_open())

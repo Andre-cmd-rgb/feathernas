@@ -219,6 +219,7 @@ ID is gone. An ID works until there are 16 newer ones of the same sort (download
 hundred pictures later the film in another tab still plays.
 What somebody looks at has places of its own: ten, four of them for one device. If they are taken, the request waits for up to 3 s, because a
 player that jumps in a film cuts its old connection at the same moment. After that, and for a download at once, the answer is `503`.
+A download has six places, four of them for one device. If they are taken, `get` already says so, because the page can show that and a browser cannot.
 A file that gets shorter while it is sent ends the connection: the browser reports a failed download, never a wrong file. So does one that somebody
 writes to meanwhile, if it is downloaded alone.
 
