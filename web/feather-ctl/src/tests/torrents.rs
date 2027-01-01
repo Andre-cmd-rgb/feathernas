@@ -61,6 +61,17 @@ fn on_makes_a_folder_for_the_owner() {
     assert!(t.run("torrents|on", "").unwrap_err().contains("not ready"));
 }
 
+/// The service gives up after too many starts in a few minutes. Those that the owner wants do not count, also after "Try again"
+#[test]
+fn the_owner_begins_anew() {
+    let t = tree("tor-anew", "vpn");
+    for _ in 0..2 {
+        t.put("/run/feather/torrents.starts", "990\n995\n");
+        t.run("torrents|on", "").unwrap();
+        assert!(!t.0.path("/run/feather/torrents.starts").exists());
+    }
+}
+
 #[test]
 fn each_way_has_its_own_list() {
     let t = tree("tor-ways", "vpn");

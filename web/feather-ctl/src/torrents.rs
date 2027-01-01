@@ -290,6 +290,8 @@ fn on(env: &Env) -> Res<String> {
         (s.share, s.path) = (STANDARD.into(), String::new());
     }
     write(env, &s)?;
+    // The owner does it, and the program has not ended by itself
+    let _ = fs::remove_file(env.path("/run/feather/torrents.starts"));
     if let Err(e) = ops::publish(env) {
         log!("feather-ctl: {e}");
     }
