@@ -27,6 +27,7 @@ What people who use or build featherNAS notice. The newest release is at the top
   finished ones did not get into their folder.
 - **Large downloads get to the other disk.** With two separate disks, the page gave up on a file of many gigabytes while it was still being copied, and copied it
   again and again.
+- **The page waits no longer than a minute for the program of the downloads,** also if that is very slow. So they can be switched off in any case.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.

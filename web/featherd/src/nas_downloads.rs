@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 const SILENT: &str = "The program for the downloads does not answer. Try again in a minute.";
 const THERE: &str = "This is on the list already.";
-/// More than 200 torrents with the longest names. Transmission is not trusted: it speaks with strangers
-const MAX_ANSWER: u64 = 4 << 20;
+/// More than 200 torrents with the longest names and words. Transmission is not trusted: it speaks with strangers
+const MAX_ANSWER: usize = 1 << 20;
 /// The page asks every two seconds. After this long without a question nobody looks
 const LOOKS: Duration = Duration::from_secs(10);
 /// How long until a search that has led to nothing is tried again
@@ -134,6 +134,20 @@ fn in_its_folder(t: &Json, id: &str) -> bool {
     t.get("download_dir").as_str().is_none_or(|d| d.strip_prefix("/files/") == Some(id))
 }
 
+/// All of it in this time, because everybody else waits for the lock `turn`
+fn whole_answer(mut s: impl Read, time: Duration) -> io::Result<Vec<u8>> {
+    let (mut b, mut part, end) = (vec![], [0; 16 << 10], Instant::now() + time);
+    loop {
+        match s.read(&mut part)? {
+            0 => return Ok(b),
+            n => b.extend_from_slice(&part[..n]),
+        }
+        if b.len() > MAX_ANSWER || Instant::now() > end {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+    }
+}
+
 /// Status, the session of Transmission if it names one, and the body
 fn parse(b: &[u8]) -> Option<(u16, Option<String>, &[u8])> {
     let end = b.windows(4).position(|w| w == b"\r\n\r\n")?;
@@ -169,9 +183,7 @@ impl NasLoads {
         );
         s.write_all(head.as_bytes())?;
         s.write_all(body.as_bytes())?;
-        let mut b = vec![];
-        s.take(MAX_ANSWER).read_to_end(&mut b)?;
-        Ok(b)
+        whole_answer(s, Duration::from_secs(60))
     }
 
     /// `Err` is a sentence for the page
@@ -991,6 +1003,24 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Everybody else waits meanwhile, so it has to be there in time, and no longer than any real one
+    #[test]
+    fn an_answer_has_an_end() {
+        struct Slow(usize);
+        impl Read for Slow {
+            fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(20));
+                self.0 = self.0.saturating_sub(1);
+                Ok(b.len().min(1).min(self.0))
+            }
+        }
+        let time = Duration::from_millis(500);
+        assert_eq!(whole_answer(Slow(5), time).unwrap().len(), 4);
+        assert!(whole_answer(Slow(100), time).is_err());
+        let long = |n: usize| whole_answer(io::repeat(b'x').take(n as u64), Duration::from_secs(60)).map(|b| b.len()).ok();
+        assert_eq!((long(1 << 20), long(2 << 20)), (Some(1 << 20), None));
+    }
+
     /// As many as the list takes, each with the longest name and the longest words that Transmission gives on, and every letter written as six.
     /// How long those are stands in the patch for it
     #[test]
@@ -1010,7 +1040,7 @@ mod tests {
             _ => format!("\"{f}\":{}", u64::MAX),
         });
         let all = vec![format!("{{{}}}", one.join(",")); torrents::MOST].join(",");
-        assert!(all.len() < MAX_ANSWER as usize * 4 / 5, "{} bytes, and no more than {MAX_ANSWER} are read", all.len());
+        assert!(all.len() < MAX_ANSWER * 4 / 5, "{} bytes, and no more than {MAX_ANSWER} are read", all.len());
         let root = std::env::temp_dir().join(format!("featherd-longest-{}", std::process::id()));
         made_up(&root, &[all]);
         assert_eq!(NasLoads::new(&root).ask_all().unwrap().len(), torrents::MOST);
