@@ -647,6 +647,7 @@ afterwards.
 | buttons, clock | `INPUT_EVDEV`, `RTC_HCTOSYS`, `RTC_SYSTOHC` |
 | network | `IP_MULTICAST`, `NF_TABLES`, `NF_TABLES_IPV4` (the rules are in `table ip`) |
 | VPN of the torrents | `NAMESPACES`, `NET_NS`, `WIREGUARD`. All other namespaces stay off, above all `USER_NS` |
+| Tailscale | `TUN`. Its program is written in Go and also needs `FUTEX`, `EPOLL`, `EVENTFD`, `POSIX_TIMERS` and `KUSER_HELPERS`, which are on by themselves |
 | disks, files, memory | `MD_RAID0`, `MD_RAID1`, `SMB_SERVER`, `ZRAM` |
 | USB sticks | `USB_STORAGE`, `VFAT_FS`, `EXFAT_FS`, `NTFS3_FS`, `NLS_UTF8`, `NLS_CODEPAGE_437`, `NLS_ISO8859_1` |
 | settings in the flash memory (stage 2) | `MTD_BLOCK` |
