@@ -49,7 +49,7 @@ together)
 	printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d > /dev/null && sudo chmod 755 /usr/sbin/policy-rc.d
 	sudo apt-get -qq update
 	# shellcheck disable=SC2024 # the log is ours
-	sudo apt-get -qq install -y --no-install-recommends ksmbd-tools > /tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; failed "Web programs together" "the test tools cannot be installed"; }
+	sudo apt-get -qq install -y --no-install-recommends ksmbd-tools nftables > /tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; failed "Web programs together" "the test tools cannot be installed"; }
 	tools=$(dpkg -L ksmbd-tools | grep -E '/ksmbd\.tools$' | head -n 1) || true
 	[ -n "$tools" ] || tools=$(readlink -f "$(command -v ksmbd.adduser)")
 	t=$(mktemp -d)
@@ -68,6 +68,11 @@ together)
 	sudo "$test" files 2>&1 | tee /tmp/helper.log || failed "File helper as root" "see the log"
 	! grep -q '^SKIPPED' /tmp/helper.log || failed "File helper as root" "$(grep -m 1 '^SKIPPED' /tmp/helper.log)"
 	passed "File helper as root" "attacks, recycle bin, full disk"
+	# The service for Tailscale with a made-up program in a network of its own. It has to be root for that, and it says so if something is missing
+	cargo build --locked -p feather-ctl
+	sudo python3 ../tests/test_tailscale.py target/debug/feather-ctl 2>&1 | tee /tmp/tailscale.log || failed "Tailscale service" "$(tail -n 1 /tmp/tailscale.log)"
+	! grep -q '^SKIPPED' /tmp/tailscale.log || failed "Tailscale service" "$(grep -m 1 '^SKIPPED' /tmp/tailscale.log)"
+	passed "Tailscale service" "tests/test_tailscale.py: sandbox, ports, signing in and out, ends in many ways"
 	for ui in tests/ui_*.sh; do
 		[ -s "$ui" ] && [ "$ui" != tests/ui_parts.sh ] || continue # that one: browsers.py
 		bash "$ui" "$chrome" 2>&1 | tee /tmp/ui.log || failed "Web page in a browser" "${ui##*/}: see the log"

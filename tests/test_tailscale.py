@@ -510,7 +510,7 @@ def sandbox():
     check(sorted(os.listdir(f"/proc/{p.pid}/fd"), key=int)[:4] == ["0", "1", "2", "3"] and os.readlink(f"/proc/{p.pid}/fd/1") == "/dev/null", "descriptors")
     check(open(f"/proc/{p.pid}/oom_score_adj").read().strip() == "700" and os.getpriority(os.PRIO_PROCESS, p.pid) == 10, "order of importance")
     env = open(f"/proc/{p.pid}/environ").read().strip("\0").split("\0")
-    check(sorted(x.split("=")[0] for x in env) == ["GOGC", "GOMEMLIMIT", "SSL_CERT_FILE"], env)
+    check(sorted(x.split("=")[0] for x in env) == ["GOMEMLIMIT", "SSL_CERT_FILE"], env)
     check((p.tell("r"), p.tell("p"), p.tell("w"), p.tell("we")) == (EPERM, EPERM, EACCES, EACCES), "it may do something that it must not")
     check(p.tell("m 60") == 0 and p.tell("m 200") == 12, "memory without an end")
     for s in (f"{socket.AF_NETLINK} 3 0", f"{socket.AF_PACKET} 3 0", "40 1 0", "38 5 0"):

@@ -49,7 +49,7 @@ KINDS = [
     ("installer", r"boot/qts/|docs/install\.md$"),
     ("boot", r"boot/tests/(flash_model|uboot_emu)\.py$"),  # what the emulated U-Boot does
     # Not in the image, and no test of the emulator reads them
-    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.(git(ignore|attributes)|editorconfig|shellcheckrc)$|rootfs/patches-ksmbd-tools/test/|tests/vpn/|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|u-boot)/|tests/(run\.sh|test_(tool|halves|settings)\.py|serve_for_windows\.py|endurance\.py)$"
+    ("none", r"(docs|bench|LICENSES)/|.*\.md$|\.(git(ignore|attributes)|editorconfig|shellcheckrc)$|rootfs/patches-ksmbd-tools/test/|tests/vpn/|Makefile$|LICENSE|(boot|kernel/patches/shares)/tests/|boot/(docs|u-boot)/|tests/(run\.sh|test_(tool|halves|settings|tailscale)\.py|serve_for_windows\.py|endurance\.py)$"
              r"|web/tests/|web/dist/\.gitignore$|web/featherd/src/demo|web/feather-ctl/src/(files_)?tests|scripts/(release-|check)|rootfs/sizes\.sh$"),
     # Decides which tests run, where and how. After a change here, CORE shows that this still works
     ("runner", r"\.github/(workflows/image\.yml|scripts/((emulator-tests|artifacts|status|system-of)\.py|(plan|shared|kernels|older|parts)\.sh))$"),
