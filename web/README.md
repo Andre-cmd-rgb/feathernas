@@ -219,7 +219,12 @@ ID is gone. An ID works until there are 16 newer ones of the same sort (download
 hundred pictures later the film in another tab still plays.
 What somebody looks at has places of its own: ten, four of them for one device. If they are taken, the request waits for up to 3 s, because a
 player that jumps in a film cuts its old connection at the same moment. After that, and for a download at once, the answer is `503`.
-A file that gets shorter while it is sent ends the connection: the browser reports a failed download, never a wrong file.
+A file that gets shorter while it is sent ends the connection: the browser reports a failed download, never a wrong file. So does one that somebody
+writes to meanwhile, if it is downloaded alone.
+
+One thing that is odd does not take all the others from a zip. What could not be read, such as a folder that the helper may not open, is named in
+`NOT IN THIS ZIP.txt` at its end, and a file that was changed while it was read in `CHANGED MEANWHILE.txt`. What still breaks it: a file that gets
+shorter, and something that was selected and is not there any more.
 
 ### `POST /api/put`
 The body is the file, any size (up to 15 digits), with `Content-Length`. Everything else is in one header, again as a form:
@@ -255,7 +260,7 @@ the session, so that a long film does not end it.
 - `tests/ui/careful.js` has a case for each way in which something could get lost, `demo_files.rs` for the demo's side.
 
 `me` is the person who is signed in: `count` and `walk` skip folders that this person may not open.
-The list at the end of a zip stays in memory, at most 24 MB.
+The list at the end of a zip stays in memory, at most 24 MB, enough for some 200,000 files. The first note says how many had no room in it.
 
 ### Looking at files
 The window for pictures, videos, texts and Markdown is a script of its own like Downloads (below): `ui/viewer.js` with `viewer.css`, loaded when somebody opens

@@ -208,8 +208,8 @@ impl Read for Content {
 }
 
 impl Content {
-    /// Somebody has written to the file since it was opened, so what was read may be half old and half new. Then the
-    /// answer must not look complete
+    /// Somebody has written to the file since it was opened, so what was read may be half old and half new. Then a
+    /// download of it alone must not look complete, and in a zip a note names it
     pub fn check(&self) -> io::Result<()> {
         #[cfg(target_os = "linux")]
         if let Content::File(f, mark) = self {
@@ -1000,7 +1000,7 @@ impl App {
                 let mut z = Zip::new(o);
                 let all = [None];
                 let tops: Vec<Option<&Name>> = if names.is_empty() { all.to_vec() } else { names.iter().map(Some).collect() };
-                let mut missing = vec![];
+                let (mut missing, mut changed, mut over) = (vec![], vec![], 0u64);
                 for name in tops {
                     let top = name.map_or(at.clone(), |n| at.with(n));
                     let base = name.cloned().unwrap_or_else(|| at.title());
@@ -1009,18 +1009,36 @@ impl App {
                         if top.path.is_empty() && !top.is_stick() && below.first().is_some_and(|n| n == BIN.as_bytes()) {
                             return Ok(());
                         }
+                        // One that breaks off after hours would be worth nothing, and nobody would know why
+                        if z.is_full() {
+                            over += 1;
+                            return Ok(());
+                        }
                         let path = std::iter::once(&base).chain(below).cloned().collect::<Vec<_>>();
                         match content {
-                            Some(mut c) => z.file(&path, e.time, e.size, &mut c).and_then(|()| c.check()),
+                            // A file that grows all the time, such as a log, is no reason to do without all the others
+                            Some(mut c) => z.file(&path, e.time, e.size, &mut c).map(|()| {
+                                if c.check().is_err() {
+                                    changed.extend([&path.join(&b'/')[..], b"\r\n"].concat());
+                                }
+                            }),
                             None => z.folder(&path, e.time),
                         }
                     })?;
                     missing.extend(left.into_iter().map(|(n, why)| [&base, &b"/"[..], &n, b": ", why.as_bytes(), b"\r\n"].concat()));
                 }
-                if !missing.is_empty() {
-                    let text = [b"These files could not be read, so they are not in this zip:\r\n\r\n".to_vec(), missing.concat()].concat();
-                    let now = feather_common::util::now();
-                    z.file(&[b"NOT IN THIS ZIP.txt".to_vec()], now as i64, text.len() as u64, &mut &text[..])?;
+                if over > 0 {
+                    missing.push(format!("{over} more, because one zip has no room for so many. Load the folders in it one by one.\r\n").into_bytes());
+                }
+                let now = feather_common::util::now() as i64;
+                for (name, why, list) in [
+                    (&b"NOT IN THIS ZIP.txt"[..], &b"These files could not be read, so they are not in this zip:\r\n\r\n"[..], missing.concat()),
+                    (b"CHANGED MEANWHILE.txt", b"Somebody has written to these files while they were read, so they may be damaged in this zip:\r\n\r\n", changed),
+                ] {
+                    if !list.is_empty() {
+                        let text = [why, &list].concat();
+                        z.file(&[name.to_vec()], now, text.len() as u64, &mut &text[..])?;
+                    }
                 }
                 z.end()
             }

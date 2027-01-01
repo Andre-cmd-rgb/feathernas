@@ -1163,6 +1163,11 @@ impl Packer<'_> {
 }
 
 impl Visitor for Packer<'_> {
+    /// Also one folder that nobody can open is no reason to do without all the others
+    fn closed(&mut self, path: &[u8], e: io::Error) -> Do<()> {
+        left(self.t, &mut false, path, Err(e.into()))
+    }
+
     fn enter(&mut self, d: &Dir, path: &[u8], below: &mut Below) -> Do<()> {
         self.t.say(&Say::Entry(entry(path, &stat_open(d)?).ok_or(GONE)?), None)?;
         let mut buf = vec![0; PORTION];

@@ -86,7 +86,7 @@ or press somebody to see the account and what this person may do in each folder.
 
 ## Files in the browser
 **Folders** on the page works like the Explorer, with the same keys: F2 renames, Del deletes, Enter opens. Drop files or folders on the page to upload them. "Download"
-gives one file as it is, and folders as a zip.
+gives one file as it is, and folders as a zip. If something could not be read, or was changed meanwhile, a text at the end of the zip names it.
 
 **Pictures, videos, texts and Markdown files open in the page**: double click, Enter, or a tap on the phone. The arrow keys, or a finger to the side, go on to the next
 one in the folder, Esc closes. Click on a large picture to see it in its full size. All other files are downloaded.

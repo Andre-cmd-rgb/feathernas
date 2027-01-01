@@ -72,6 +72,11 @@ impl<'a, W: Write> Zip<'a, W> {
         self.add(&path(parts, false), time, size, Some(content))
     }
 
+    /// The list has no room for one more with the longest name
+    pub fn is_full(&self) -> bool {
+        self.list.len() + 70_000 > MAX_LIST
+    }
+
     fn add(&mut self, name: &[u8], time: i64, size: u64, content: Option<&mut dyn Read>) -> io::Result<()> {
         if self.list.len() + name.len() + 100 > MAX_LIST {
             return Err(io::Error::other("too many files for one zip"));

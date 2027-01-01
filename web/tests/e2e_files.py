@@ -567,6 +567,30 @@ os.chown(on_disk("2026", "root only"), 0, 0), os.chmod(on_disk("2026", "root onl
 z = zipfile.ZipFile(io.BytesIO(send("GET", ticket(names=["2026"])).body))
 ok("2026/root only" not in z.namelist() and "2026/root only: " in z.read("NOT IN THIS ZIP.txt").decode() and "2026/a.txt" in z.namelist(), "a zip says what is not in it", z.namelist())
 os.remove(on_disk("2026", "root only"))
+# Nor do a folder that the helper may not open, a log that grows all the time, or more names than the list at the end has room for
+put(b"", "odd zip", "closed", "x"), put(b"A" * 30_000_000, "odd zip", "log"), put(b"z", "odd zip", "z", "z")
+ours()
+os.chown(on_disk("odd zip", "closed"), 0, 0), os.chmod(on_disk("odd zip", "closed"), 0o700)
+s = connect(small=True)
+s.sendall(head("GET", ticket(names=["odd zip"])))
+time.sleep(0.5)
+with open(on_disk("odd zip", "log"), "ab") as f:
+    f.write(b"one more line")
+r = Answer(s)
+z = zipfile.ZipFile(io.BytesIO(r.body)) if r.whole else None
+ok(z and z.testzip() is None and z.read("odd zip/z/z") == b"z" and "odd zip/closed: " in z.read("NOT IN THIS ZIP.txt").decode(), "a closed folder does not break the zip, and a note names it", (r.whole, len(r.body)))
+ok(z and "odd zip/log\r\n" in z.read("CHANGED MEANWHILE.txt").decode(), "nor does a file that grows meanwhile", z and z.namelist())
+deep = ["odd zip", *["x" * 250] * 14]
+os.makedirs(on_disk(*deep))
+for i in range(7100):
+    open(on_disk(*deep, str(i)), "w").close()
+ours()
+r = send("GET", ticket(names=["odd zip"]))
+z = zipfile.ZipFile(io.BytesIO(r.body)) if r.whole else None
+n = z and re.search(r"(\d+) more, because one zip has no room", z.read("NOT IN THIS ZIP.txt").decode())
+ok(n and 7000 < len(z.namelist()) < 7100 and len(z.namelist()) - 1 + int(n[1]) == 7100 + 14 + 6, "too many names: the zip is whole, and says how many are not in it", (r.whole, len(r.body), z and len(z.namelist())))
+ask("del", names=["odd zip"], how="gone")
+shutil.rmtree(on_disk("odd zip"), ignore_errors=True)
 put(b"A" * 60_000_000, "changing")
 ours()
 s = connect(small=True)
