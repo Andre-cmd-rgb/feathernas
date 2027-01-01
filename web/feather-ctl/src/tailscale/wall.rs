@@ -62,6 +62,7 @@ table ip tailscale {{
 	chain program {{
 		oif lo drop
 		ip daddr {{ 0.0.0.0/8, 127.0.0.0/8, 224.0.0.0/3 }} drop
+		ip daddr {{ 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16 }} udp dport {{ 0-1023, 1900, 3702, 5350, 5351, 5353, 5355 }} udp sport {PORT} drop
 		udp sport {PORT} accept
 		ip daddr @names udp dport 53 accept
 		ip daddr @names tcp dport 53 accept
@@ -124,7 +125,7 @@ mod tests {
         assert!(!r.contains("skuid !=") && r.contains(&format!("meta skuid {USER} goto program")));
         // First the exceptions, then everything at home
         let at = |what: &str| r.find(what).unwrap_or_else(|| panic!("{what}"));
-        assert!(at("oif lo drop") < at("udp sport") && at("@server accept") < at("192.168.0.0/16"));
+        assert!(at("oif lo drop") < at("udp sport") && at("@server accept") < at("192.168.0.0/16 } drop"));
         let none = rules(&[], &[]);
         assert!(none.contains("set names { type ipv4_addr; }") && none.contains("set server { type ipv4_addr . inet_service; }"));
     }

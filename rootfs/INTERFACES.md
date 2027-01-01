@@ -451,7 +451,7 @@ The design and its reasons: [docs/vpn.md](../docs/vpn.md). All of it is in `web/
 | Firewall | set `tunnel` in `table ip feather`: server, its port, our port. Set `partners`: the port for callers from outside, only without VPN. `table ip torrents`: only without VPN |
 
 ## Tailscale
-Reaches the page and the folders from anywhere. Off until somebody switches it on, and while it is off nothing of it runs or is loaded. Its
+Reaches the page and the folders from anywhere. Off until somebody switches it on, and while it is off nothing of it is loaded, and only its service sleeps. Its
 program is a part of its own, as Transmission: see "Parts" above. All the rest is in `web/feather-ctl/src/tailscale`.
 
 | What | Where |

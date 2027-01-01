@@ -678,12 +678,36 @@ fn filter(calls: &[libc::c_long], refuse: bool, network: bool) -> io::Result<()>
     let (yes, no) = (libc::SECCOMP_RET_ALLOW, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32);
     p.push(step(libc::BPF_RET | libc::BPF_K, 0, if refuse { yes } else { no }));
     p.push(step(libc::BPF_RET | libc::BPF_K, 0, if refuse { no } else { yes }));
+    obey(&mut p)
+}
+
+fn obey(p: &mut [libc::sock_filter]) -> io::Result<()> {
     let all = libc::sock_fprog { len: p.len() as u16, filter: p.as_mut_ptr() };
     // SAFETY: `all` describes `p`, and the kernel makes a copy of both.
     ret(unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER as libc::c_ulong, &all, 0, 0) }.into()).map(drop)
 }
 
-/// How much a program may take. If it wants more, it ends, and nothing else on the NAS has to
+/// RLIMIT_DATA does not count what two programs could share, so there is none of it. What the kernel keeps for connections is not counted either
+fn only_own_memory() -> io::Result<()> {
+    #[cfg(target_arch = "arm")]
+    let mmap = libc::SYS_mmap2;
+    #[cfg(not(target_arch = "arm"))]
+    let mmap = libc::SYS_mmap;
+    let step = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter { code: code as u16, jt, jf, k };
+    obey(&mut [
+        step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+        step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 4, 0, libc::SYS_memfd_create as u32),
+        step(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 0, 2, mmap as u32),
+        // The low half of the fourth argument
+        step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 40),
+        step(libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K, 1, 0, libc::MAP_SHARED as u32),
+        step(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
+        step(libc::BPF_RET | libc::BPF_K, 0, 0, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32),
+    ])
+}
+
+/// How much memory of its own a program may take. If it wants more, it ends, and nothing else on the NAS has to. What the kernel keeps for its
+/// connections comes on top: if that gets too much, the program is the first that the kernel ends, see `oom_score_adj`
 #[derive(Clone, Copy)]
 pub enum Memory {
     /// Bytes of addresses
@@ -780,8 +804,11 @@ impl World<'_> {
         }
         limit(libc::RLIMIT_NPROC, self.threads)?;
         // Without it, this is the only barrier that is missing. The emulator for single programs has none
-        if let Err(e) = filter(&REFUSED_WORLD, true, true) {
-            crate::log!("{}: runs without seccomp: {e}", self.name);
+        let own = if matches!(self.memory, Memory::Writable(_)) { only_own_memory() } else { Ok(()) };
+        for r in [own, filter(&REFUSED_WORLD, true, true)] {
+            if let Err(e) = r {
+                crate::log!("{}: runs without seccomp: {e}", self.name);
+            }
         }
         let list = |l: &[&CStr]| l.iter().map(|a| a.as_ptr()).chain(std::iter::once(std::ptr::null())).collect::<Vec<_>>();
         let (args, vars) = (list(args), list(vars));

@@ -152,7 +152,8 @@ pub fn run(env: &Env, cmd: &Tailscale) -> Res<String> {
         Tailscale::Out => {
             let told = ask(env, "out", Duration::from_secs(20)).is_some_and(|r| r.is_ok());
             let _lock = env.lock()?;
-            let known = env.has(IDENTITY);
+            // What belongs to another NAS stays in the list there: that one may still use it
+            let known = env.has(IDENTITY) && !matches!(conf(env).server().map(|s| identity(env, s.as_ref())), Ok(Identity::Foreign));
             // First the end of the program, or it could still store something
             let ended = off(env, conf(env));
             let gone = forget(env);

@@ -10,6 +10,7 @@ set -u
 what=${1:-} name=${2:-}
 run=/run/feather tool=/usr/lib/feather/feather-tool key=/etc/feather-update.pub store=/srv/data/.feather/parts
 fail() { echo "$*" >&2; exit 1; }
+useless() { echo "$*" >&2; exit 3; } # a good one, but not for this system: nobody has to try again soon
 # Which kind of a part this system understands, from parts/NAME/kind. The number in it goes up when they do not fit any more
 kind=$(cat "/usr/lib/feather/parts/$name" 2> /dev/null)
 case $name in
@@ -38,13 +39,13 @@ ready() { # of two separate disks, these files are on the first one
 keep() { # FILE: checks it and stores it
 	ready
 	version=$($tool part $key "$kind" "$1" 2> why) || case $(cat why) in
-	*"another part"*) fail "The part that is offered belongs to a newer system. Update the NAS first." ;;
+	*"another part"*) useless "The part that is offered belongs to a newer system. Update the NAS first." ;;
 	*) cat why; fail "The file from the internet is damaged or not from featherNAS. It was not used." ;;
 	esac
-	! older "$version" || fail "The part that is offered is older than this system. It was not used."
+	! older "$version" || useless "The part that is offered is older than this system. It was not used."
 	new=$store/new
 	mkdir -p "$store" && chmod 700 "$store" && cp "$1" "$new" && sync "$new" && mv "$new" "$store/$name-$version.part" ||
-		fail "It could not be stored on the disks."
+		{ rm -f "$new"; fail "It could not be stored on the disks."; }
 	# The newest, and the one before for the way back to the older system
 	stored | tail -n +3 | while IFS= read -r f; do rm -f "${f:?}"; done
 	sync "$store"
@@ -54,6 +55,9 @@ get)
 	url=$(sed -n 's/^url *= *//p' /etc/feather/update.conf 2> /dev/null)
 	url=${url:-$(cat /etc/feather-update.url)}
 	[ -n "$url" ] || fail "This version does not know where to load it from."
+	ready
+	# Whoever wants it tries again and again, and would load it each time for nothing
+	[ "$(df -Pk /srv/data | awk 'NR == 2 { print $4 }')" -gt $((most / 1024)) ] || fail "The disks are full, so it could not be stored. Delete something first."
 	work
 	# Whoever sits between us and the server talks to this program, so it has no rights. One byte more than the largest part. And without the
 	# lock (9): for https, wget has a helper that stays as long as the connection is open, and the next one would wait for it, maybe for ever

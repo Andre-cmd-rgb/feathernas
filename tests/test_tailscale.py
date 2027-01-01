@@ -27,6 +27,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 OVERLAY = os.path.join(HERE, "..", "rootfs", "overlay")
 PUPPET = r"""
+#define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -34,6 +35,7 @@ PUPPET = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -75,6 +77,11 @@ int main(int argc, char **argv)
 		if (sscanf(line, "u %d %39s %d", &y, ip, &x) == 3) r = reach(SOCK_DGRAM, y, ip, x);
 		if (sscanf(line, "s %d %d %d", &x, &y, &z) == 3) r = (r = socket(x, y, z)) < 0 ? errno : (close(r), 0);
 		if (sscanf(line, "m %d", &x) == 1) { char *b = malloc(x << 20); if (b) memset(b, 1, x << 20); r = b ? 0 : errno; free(b); }
+		if (sscanf(line, "M %d", &x) == 1) { // the same, but memory that two could share
+			char *b = mmap(0, x << 20, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+			r = b == MAP_FAILED ? errno : (memset(b, 1, x << 20), munmap(b, x << 20));
+		}
+		if (line[0] == 'F') r = (r = memfd_create("x", 0)) < 0 ? errno : (close(r), 0);
 		if (line[0] == 'r') r = setuid(0) ? errno : 0;
 		if (line[0] == 'p') r = ptrace(PTRACE_TRACEME, 0, 0, 0) ? errno : 0;
 		if (line[0] == 'w') r = (r = open(line[1] == 'e' ? "/etc/new" : "/new", O_CREAT | O_WRONLY, 0600)) < 0 ? errno : 0;
@@ -241,6 +248,7 @@ open:) mkdir -p {world}/bin {world}/etc {world}/proc/self && cp $R/puppet {world
 open:*) echo "The part for this is missing or damaged." >&2; exit 1 ;;
 get:later) rm $R/part ;;
 get:slow) sleep 30 ;;
+get:older) echo "The part that is offered is older than this system. It was not used." >&2; exit 3 ;;
 get:*) echo "It could not be loaded. Is the NAS connected to the internet?" >&2; exit 1 ;;
 close:*) rm -rf $R/run/feather/part/tailscale ;;
 esac""")
@@ -528,6 +536,7 @@ def sandbox():
     check(sorted(x.split("=")[0] for x in env) == ["GOMEMLIMIT", "SSL_CERT_FILE"], env)
     check((p.tell("r"), p.tell("p"), p.tell("w"), p.tell("we")) == (EPERM, EPERM, EACCES, EACCES), "it may do something that it must not")
     check(p.tell("m 60") == 0 and p.tell("m 200") == 12, "memory without an end")
+    check((p.tell("M 200"), p.tell("F")) == (EPERM, EPERM), "memory that nobody counts")
     for s in (f"{socket.AF_NETLINK} 3 0", f"{socket.AF_PACKET} 3 0", "40 1 0", "38 5 0"):
         check(p.tell("s " + s) == EAFNOSUPPORT, s)
     check(p.tell(f"s {socket.AF_INET} 3 1") == EPERM, "raw packets")
@@ -535,6 +544,7 @@ def sandbox():
     for where, good in (
             (f"t {HOME} 53", True), (f"t {HOME} 80", False), (f"t {HOME} 8080", True), (f"t {OUTSIDE} 80", True), (f"t {NAS} 80", False), ("t 127.0.0.1 80", False),
             (f"t {US} 80", False), (f"t {PHONE} 80", False), (f"u 0 {HOME} 53", True), (f"u 0 {HOME} 137", False), (f"u {PORT} {HOME} 5000", True),
+            (f"u {PORT} {HOME} 137", False), (f"u {PORT} {HOME} 1900", False), (f"u {PORT} {HOME} 5351", False),
             (f"u 0 {OUTSIDE} 5000", True), (f"u {PORT} 127.0.0.1 5000", False), (f"u {PORT} {NAS} 5000", False), (f"u {PORT} {PHONE} 5000", False),
             (f"u {PORT} 224.0.0.251 5353", False), ("u 0 255.255.255.255 67", False)):
         check((p.tell(where) == 0) == good, where)
@@ -763,9 +773,16 @@ def not_stored():
 
 
 def without_the_program():
+    # It would be the same one in half a minute, and in many places people pay for what they load
+    S.put("part", "older")
+    S.ctl("on")
+    until(lambda: "older than this system" in S.page()["text"], lambda: str(S.page()))
+    loaded = S.lines("parts")
+    time.sleep(33)
+    check(S.lines("parts") == loaded, "a part that does not fit is loaded again at once")
     S.put("part", "never")
     S.ctl("on")
-    j = until(lambda: S.page()["state"] == "failed" and S.page(), lambda: str(S.page()))
+    j = until(lambda: "older" not in S.page()["text"] and S.page()["state"] == "failed" and S.page(), lambda: str(S.page()))
     check("connected to the internet" in j["text"] and j["on"], j)
     S.put("part", "slow")
     S.ctl("on")
@@ -788,6 +805,38 @@ def without_the_program():
     until(lambda: "disks" in S.page()["text"], lambda: str(S.page()))
     sh("mount -t tmpfs data /srv/data")
     Program(S).let_go()
+
+
+def off_while_it_is_unpacked():
+    """With the script of the NAS itself. What it is just doing goes on after the service has ended, and must not stay in the memory"""
+    r, puppet = S.root, S.read("usr/lib/feather/part")
+    place = f"{r}/run/feather/part/tailscale"
+    try:
+        with open(f"{OVERLAY}/usr/lib/feather/part") as f:
+            S.put("usr/lib/feather/part", re.sub(r"(?<![\w}])/(run|usr/lib|etc)/feather", rf"{r}/\1/feather", f.read()))
+        os.chmod(f"{r}/usr/lib/feather/part", 0o755)
+        # Each look at the signature takes its time, as on the NAS
+        S.tool("usr/lib/feather/feather-tool", "echo look >> $R/looks; sleep 1; [ -z \"${5:-}\" ] || cp \"$4\" \"$5\"; echo 2027.01.01.1")
+        sh(f"mkdir -p /srv/data/.feather/parts {r}/tmp/p/world/bin && cp {r}/puppet {r}/tmp/p/world/bin/tailscale && "
+           f"tar -C {r}/tmp/p -cJf /srv/data/.feather/parts/tailscale-2027.01.01.1.part world")
+        for looks in (1, 2):  # before the place for it is there, and just before it is unpacked
+            sh(f"rm -f {r}/looks")
+            S.ctl("on")
+            until(lambda: len(S.lines("looks")) == looks, "nobody unpacks it")
+            S.ctl("off")
+            until(lambda: not sh("pgrep -f '[p]art (open|close) tailscale' || true") and not os.path.ismount(place), "it is off, and the program is in the memory", 30)
+            S.nothing_left()
+        # Somebody wants it again at once. Who was waiting to take it out of the memory must not do that now
+        for w in ("on", "off", "on"):
+            S.ctl(w)
+        until(lambda: os.path.ismount(place) and not sh("pgrep -f '[p]art (open|close) tailscale' || true"), "it does not come back", 30)
+        time.sleep(1)
+        check(os.path.ismount(place), "the program is gone although it is on")
+        S.ctl("off")
+    finally:
+        sh(f"! mountpoint -q {place} || umount {place}; rm -rf /srv/data/.feather {place}")
+        S.put("usr/lib/feather/part", puppet)
+        os.chmod(f"{r}/usr/lib/feather/part", 0o755)
 
 
 def two_at_once():
@@ -861,7 +910,7 @@ case $1 in open) [ -d $D ] || {{ mkdir -p $D && tar -C $D -xJf {part}; }};; clos
 
 
 ALL = (signing_in, only_these_ports, sandbox, lies, ends_in_many_ways, notes_in_the_log, the_service_dies, something_changes, signing_out, whose_login, not_stored,
-       without_the_program, two_at_once)
+       without_the_program, off_while_it_is_unpacked, two_at_once)
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:

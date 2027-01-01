@@ -118,7 +118,14 @@ pub fn run(env: &Env) -> Res<String> {
             return Err(e);
         }
         env.publish(STATUS, &obj! { "on": Json::Bool(false) }.text())?;
-        if env.has("/run/feather/part/tailscale") {
+        // The lock is there since somebody has wanted the program, even if it is not unpacked yet
+        if env.has("/run/feather/part/tailscale") || env.has("/run/feather/part-tailscale.lock") {
+            // Who was just unpacking it goes on without this service, and would put it back into the memory. That takes some seconds. A download can
+            // take much longer, but puts nothing there. This program waits and not "part", so nobody waits any more when it is switched on again
+            let end = Instant::now() + Duration::from_secs(20);
+            while matches!(env.try_lock("part-tailscale"), Ok(None)) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(200));
+            }
             env.run("part", &["close", "tailscale"], SHORT);
         }
         sleep_for_ever()
@@ -207,7 +214,7 @@ impl Watch<'_> {
             no("The address of your own Tailscale server cannot be read. Switch Tailscale off and choose the server again.", 10 * MINUTE)
         })?;
         if matches!(who, Identity::Foreign) {
-            return Err(no("This NAS has the Tailscale login of another NAS, which is not used here. Ask for a new link to sign in.", 10 * MINUTE));
+            return Err(no("This NAS has the Tailscale login of another NAS, which is not used here. Switch Tailscale off and on again to sign in with this one.", 10 * MINUTE));
         }
         let route = Route::new().map_err(|e| no(&format!("The NAS cannot look at its network: {e}."), MINUTE))?;
         if let Some(text) = clash(env, &route) {
@@ -226,7 +233,7 @@ impl Watch<'_> {
     fn part(&mut self) -> Result<(), NotYet> {
         let env = self.env;
         let there = || env.has(&format!("{WORLD}/bin/tailscale"));
-        let mut text = "The program for Tailscale could not be loaded.".to_string();
+        let (mut text, mut useless) = ("The program for Tailscale could not be loaded.".to_string(), false);
         if env.is_mounted("/srv/data") {
             if !there() {
                 self.say("loading", "");
@@ -240,6 +247,7 @@ impl Watch<'_> {
                 if let Some(r) = r.filter(|r| !r.ok()) {
                     text = r.why(&text).into();
                     if what == "get" {
+                        useless = r.code == Some(3);
                         break;
                     }
                 }
@@ -254,7 +262,9 @@ impl Watch<'_> {
         }
         // It never gives up: the owner may be far away, and this is the way to the NAS
         self.loads += 1;
-        Err(("failed", format!("{text} The NAS tries it again by itself."), later(30, self.loads)))
+        // What came was whole, but not for this system. The same one would come again, and some pay for what they load
+        let limit = if useless { 60 * MINUTE } else { later(30, self.loads) };
+        Err(("failed", format!("{text} The NAS tries it again by itself."), limit))
     }
 
     /// From the start of the program to its end, and then the time until the next one

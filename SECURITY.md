@@ -71,7 +71,7 @@ You do not need to report these:
 - **The link for the sign-in at Tailscale** works for whoever opens it first, and the page that shows it is not encrypted in your home. Somebody who listens there and is faster has the NAS in their own network, before its
   sign-in. The page shows which account it is.
 - **The key of the NAS for Tailscale is on the disks**, not encrypted. Whoever has a disk can be this NAS in your Tailscale network, until you remove it from the list of your devices there.
-- **A taken-over Tailscale program** has no rights on the NAS: it reaches the sign-in like a device from outside, but no files, no settings and not the devices in your home. That depends on firewall rules.
+- **A taken-over Tailscale program** has no rights on the NAS: it reaches the sign-in like a device from outside, but no files and no settings. Of the devices in your home it reaches the name server, and the others only by UDP from one port and not at the usual ports of routers, printers and computers: it needs that for a direct connection to one that has Tailscale too. That depends on firewall rules.
   It holds the key of the NAS, though, so it can speak in its name to your other devices in the Tailscale network, as far as your rules there allow.
 - **An attacker who controls the update server** cannot install anything, because of the signature. But they can hide new
   versions from you. The page always shows how old your version is.

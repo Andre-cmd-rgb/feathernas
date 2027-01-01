@@ -135,5 +135,8 @@ fn the_login_of_another_nas() {
         login(&t, MARK, "");
         t.run("tailscale|on", "").unwrap();
         assert_eq!(t.0.has(IDENTITY), stays, "{here}");
+        // Nobody may be told to remove the other one: it may still be in use
+        login(&t, MARK, "");
+        assert_eq!(t.run("tailscale|out", "").unwrap().is_empty(), !stays, "{here}");
     }
 }

@@ -123,7 +123,7 @@ on the page. Without a VPN it is possible too, after a clear question.
 More: [vpn.md](vpn.md), also on what a VPN does not hide.
 
 ## From anywhere: Tailscale
-Off until the owner [switches it on](guide.md#from-anywhere-with-tailscale). Until then nothing of it is loaded and nothing runs. Then the NAS gets a second part, as it gets
+Off until the owner [switches it on](guide.md#from-anywhere-with-tailscale). Until then nothing of it is loaded, and only its service sleeps. Then the NAS gets a second part, as it gets
 the one for the torrents: signed, loaded from the release, checked and kept on the disks.
 
 - **The program** is a small one of ours, in Go, around Tailscale's own code. It finds the other devices and encrypts, and it is the end of the tunnel. It runs as a user without any rights,
@@ -131,7 +131,7 @@ the one for the torrents: signed, loaded from the release, checked and kept on t
 - **The supervisor** is `feather-ctl tailscale run`, as root. It makes the device, sets the address, keeps what the program has to remember, and starts it again if it
   falls silent. It believes nothing that the program says: an address, a name or a link that does not look exactly as it should is thrown away.
 - **The firewall** lets in from there only the page, the shared folders, SSH and the question "are you there?" (ping). The NAS answers, and opens no connection into that network. The program itself
-  reaches neither the services of the NAS nor the devices in your home, except for a direct connection to one that has Tailscale too, and a server of your own if it is there.
+  reaches neither the services of the NAS nor the devices in your home, except for the name server, UDP from its one port for a direct connection to one that has Tailscale too (the firewall cannot see which one has), and a server of your own if it is there.
   While it is on, one more port takes encrypted packets (UDP 41641), and the program throws away whatever does not come from your network.
 - What the page and the file server hear from there goes the same way as at home, with the same sign-in.
 

@@ -65,9 +65,11 @@ run)
 	if ! $lib/part open torrents 2> $run/torrents.why 8>&-; then
 		say getting
 		$lib/part get torrents 2> $run/torrents.why 8>&- && $lib/part open torrents 2> $run/torrents.why 8>&- || {
+			code=$? again=600
+			[ $code != 3 ] || again=3600 # what came was whole, but not for this system. The same one would come again
 			cat $run/torrents.why
 			say failed "$(tail -n 1 $run/torrents.why | tr -d '"\\')"
-			sleep 600 8>&- # "Try again" on the page starts this again at once
+			sleep $again 8>&- # "Try again" on the page starts this again at once
 			exit
 		}
 	fi
