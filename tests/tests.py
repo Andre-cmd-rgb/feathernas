@@ -9349,6 +9349,60 @@ def separate_pulled(s):
     check(n.sh(mount) == before, "the first disk was stopped when the second came back")
 
 
+@test("Two separate disks, and the first one is gone: a file server that hangs is found and started again also then")
+def separate_server(s):
+    """The look at the file server asked only for the first disk, but it also runs for the second one alone"""
+    n = s.fresh("server")
+    n.seed_flash(s.seed())
+    pair = [s.disk(f"{x}.img", serial=f"OLD{x}") for x in "ab"]
+    n.start(image=s.image, settings="flash", disks=pair)
+    s.up()
+    b = owner(n)
+    set_up(n, b, "separate", ["sda", "sdb"], "ERASE")
+    b.do("share", "add", "Second", "on=2", "robin=write")
+    b.do("setup", "finish")
+    n.ssh("reboot")
+    check(n.ended(300), "no restart")
+    n.start(image=s.image, settings="flash", disks=[None, pair[1]])
+    s.up(600)
+    login = lambda: "NT_STATUS" not in n.smb("ls", user=f"robin%{PW}", share="Second") and n.code == 0
+    check(n.wait(login, 60, 2), f"no login: {alerts(n)}")
+    n.sh("kill -STOP $(pidof ksmbd.mountd)")
+    check(not login(), "the program is not needed for a login? Then this test proves nothing")
+    check(n.wait(login, 180, 3), f"it was not started again: {alerts(n)} {n.sh('ps | grep ksmbd; dmesg | tail -20')}")
+
+
+@test("Two separate disks: one with a bad spot is pulled out, and a new one is put in while the NAS runs. Nothing that was said about the old one is said about the new one")
+def separate_hot(s):
+    n = s.fresh("hot")
+    n.seed_flash(s.seed())
+    pair, new = [s.disk(f"{x}.img", serial=f"OLD{x}") for x in "ab"], s.disk("new.img")
+    n.start(image=s.image, settings="flash", disks=pair, late=new, odd=True)
+    s.up()
+    b = owner(n)
+    set_up(n, b, "separate", ["sda", "sdb"], "ERASE")
+    for name, more in ("First", []), ("Second", ["on=2"]):
+        b.do("share", "add", name, *more, "robin=write")
+    b.do("setup", "finish")
+    n.sh("{ printf MARKHERE0001; dd if=/dev/zero bs=4k count=64; } > /srv/data/First/old; echo second > /srv/data2/Second/old; sync")
+    place, bad = find(pair[0], b"MARKHERE0001"), short(disk_names(n)[0])
+    n.fault(0, bad_read=[[place, 8]])
+    n.ssh("echo 3 > /proc/sys/vm/drop_caches; cat /srv/data/First/old > /dev/null", seconds=200)
+    check(n.wait(lambda: f"spots: Some spots on {bad}" in alerts(n), 90, 3), f"no warning: {alerts(n)} {n.sh('dmesg | tail')}")
+    n.sh("echo 1 > /sys/block/sda/device/delete")
+    check(n.wait(lambda: re.search(r"data: \S.* is missing or does not work", alerts(n)), 150, 3), alerts(n))
+    check(n.wait(lambda: "spots:" not in alerts(n), 60, 3), alerts(n))
+    n.plug()
+    check(n.wait(lambda: n.ssh("/usr/lib/feather/bays").count("sd") == 2, 90, 3), n.ssh("/usr/lib/feather/bays; cat /proc/partitions"))
+    dev = next(d["name"] for d in json.loads(n.sh(LIST))["disks"] if d["state"] != "member")
+    said = set_up(n, b, "repair", [dev], "ERASE")
+    note("Put in while it runs", f"{dev}: {said[-300:]}")
+    check('"state": "done"' in said and json.loads(n.sh(LIST))["data"] == "ok", f"{said} {alerts(n)}")
+    check(n.sh("cat /srv/data2/Second/old") == "second" and not exists(n, "/srv/data/First/old"), n.sh("ls -laR /srv"))
+    n.rest(60)
+    check(alerts(n) == "", f"about the new disk {dev}: {alerts(n)}")
+
+
 @test("Two separate disks, and one of them is dying: the message names that one, nobody shall touch the other one, and it is not put to sleep")
 def separate_dying(s):
     """The first version of "reading only" knew only md0: the second disk was put to sleep, and "The disk with your files" could be either of them"""

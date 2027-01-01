@@ -1261,6 +1261,7 @@ make_fs() { # device label
 create() { # device name level disks...
 	dev=$1 name=$2 level=$3; shift 3
 	list=$(for d; do echo "/dev/${d}2"; done)
+	rm -f "/run/feather/watch/$dev."* # what "watch" has seen was about other disks, and the new one may have the same name
 	bitmap='' # remembers what was being written, so a power cut needs seconds to check, not hours
 	[ "$level" != 1 ] || bitmap=--bitmap=internal
 	mdadm --create "/dev/$dev" --run --force --metadata=1.2 --homehost=any --name="$name" --level="$level" \

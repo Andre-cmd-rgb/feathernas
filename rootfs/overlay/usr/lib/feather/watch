@@ -438,7 +438,7 @@ clock() { # for people
 }
 longer() { [ "$1" -gt 0 ] && echo $(($1 + pause)) || echo 1; } # seconds so far -> seconds now
 sharing() {
-	if ! mounted md0 || /usr/lib/feather/sharing; then
+	if ! { mounted md0 || mounted md1; } || /usr/lib/feather/sharing; then # one of two separate disks is enough for the file server
 		share_down=0 share_tries=0
 		# First the note, then the alert goes: nobody shall see neither of them
 		[ -z "$share_note" ] || { mkdir -p $run/notes; echo "$share_note" > $run/notes/sharing; share_note=''; }

@@ -261,6 +261,8 @@ TESTS = {
     "clock_at_start": (336, "boot disks watch settings start network"),
     "clock_ahead": (550, "boot disks watch settings start"),
     "failed_alone": (350, "disks watch web shares"),
+    "separate_hot": (400, "disks watch"),
+    "separate_server": (300, "disks watch shares"),
     "separate_pulled": (211, "disks watch shares"),
     "separate_dying": (624, "disks watch board settings", 3),
     "separate_alone": (600, "disks watch shares web settings", 2),

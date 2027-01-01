@@ -31,3 +31,12 @@ have no correction for this yet (1 January 2027).
  
  		if (attr_type == MFT_RECORD_ATTR_END)
  			break;
+@@ -181,7 +179,7 @@
+ //				 "%u.%u", info->major_ver, info->minor_ver);
+ //		}
+ 
+-		if (attr_type == MFT_RECORD_ATTR_VOLUME_NAME) {
++		if (attr_type == MFT_RECORD_ATTR_VOLUME_NAME && val_off <= attr_len && val_len <= attr_len - val_off) {
+ 			dbg("found label, len %i", val_len);
+ 			if (val_len > VOLUME_ID_LABEL_SIZE)
+ 				val_len = VOLUME_ID_LABEL_SIZE;
