@@ -17,12 +17,13 @@ const nas = {
 T.nas = nas;
 // Files: a test puts a function here that gets the request and returns the lines of the answer
 nas.files = () => [{ ok: false, text: 'There are no files in this test.' }];
-// The answer comes in pieces that end in the middle of a line, as from a real network. A number among the lines: so many ms without anything
-nas.lines = lines => {
+// The answer comes in pieces that end in the middle of a line, as from a real network. A number among the lines: so many ms without anything.
+// What the page has broken off does not come any more
+nas.lines = (lines, signal) => {
 	const text = l => (typeof l === 'string' ? l : JSON.stringify(l)) + '\n', pause = lines.findIndex(l => typeof l === 'number');
 	const pieces = all => { const b = new TextEncoder().encode(all.map(text).join('')), size = Math.max(7, Math.ceil(b.length / 9)); return Array.from({ length: Math.ceil(b.length / size) }, (_, i) => b.slice(i * size, (i + 1) * size)); };
 	const all = pause < 0 ? pieces(lines) : [...pieces(lines.slice(0, pause)), lines[pause], ...pieces(lines.slice(pause + 1))];
-	return new Response(new ReadableStream({ async pull(c) {
+	return new Response(new ReadableStream({ start(c) { signal?.addEventListener('abort', () => c.error(signal.reason)); }, async pull(c) {
 		if (typeof all[0] === 'number') await new Promise(done => setTimeout(done, all.shift()));
 		if (!all.length) return c.close();
 		c.enqueue(all.shift());
@@ -69,7 +70,7 @@ window.fetch = async (url, o) => {
 	// Somebody has signed in again in another tab: this page has a cookie that counts, and an old token
 	if (nas.newer && ['do', 'files', 'logout'].includes(path) && o.headers?.['X-Feather-Token'] !== nas.hello.token) return { status: 403, ok: false, json: async () => ({ ok: false, text: 'This page is out of date. Load it again.' }) };
 	if (path === 'torrent') return { status: 200, ok: true, json: async () => nas.load({ do: 'file', name: o.body.name, to: o.headers['X-Feather-File'] }) };
-	if (path === 'files') return nas.lines(await nas.files(o.body, o.signal));
+	if (path === 'files') return nas.lines(await nas.files(o.body, o.signal), o.signal);
 	return { status: 200, ok: true, json: async () => {
 		if (path === 'login' && nas.wrong) return { ok: false, text: 'Name or password is wrong.' };
 		if (path === 'login') nas.out = false;

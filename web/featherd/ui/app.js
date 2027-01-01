@@ -1984,7 +1984,7 @@ function removeRows(all) {
   }
   const names = all.map(r => r[1]), at = begin(), { path } = at, out = inBin(), seen = all[0].seen;
   const go = async how => {
-    const stop = new AbortController(), b = busy('Deleting', () => stop.abort()), gone = new Set(names);
+    const stop = new AbortController(), b = busy('Deleting', () => stop.abort()), gone = new Set(names), part = F.wait;
     const next = F.rows[F.rows.findLastIndex(r => gone.has(r[1])) + 1];
     // They are gone from the list at once. If something goes wrong, the list is read again.
     // Only the frame goes to the next one: a second press by mistake must not delete that too
@@ -2008,7 +2008,8 @@ function removeRows(all) {
     if (r.ok) say(how === 'bin' ? what(all) + ' moved to the recycle bin.' : 'Deleted.', 'good', false, undo);
     else if (r.stopped) say(how === 'bin' ? 'Stopped. Some of it may be in the recycle bin.' : 'Stopped. Some of it may be deleted.', 'info', true, undo);
     else say(r.text, 'bad', true, undo);
-    if (!r.ok || path.length === 1 || F.path !== path) at.again();
+    // `part`: the rest of the list was still on its way, and that brings them back
+    if (!r.ok || part || path.length === 1 || F.path !== path) at.again();
   };
   if (F.head.bin) return go('bin');
   return void sure('Delete ' + what(all) + ' for good?', [which(all), ...out ? ['This cannot be undone.'] : ['This folder has no recycle bin, so this cannot be undone.', 'You can switch one on in the properties of ' + safe(path[0]) + '.']], 'Delete', shut => { shut(); go('gone'); }, true);
