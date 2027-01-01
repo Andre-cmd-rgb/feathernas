@@ -12,6 +12,8 @@
 //! | `POST /api/files`, `/api/put` | same origin, session, token | files in the shared folders, see `files.rs` |
 //! | `GET /get/ID` | session | a download that was prepared with `/api/files` |
 //! | `/api/downloads`, `/api/torrent` | the same | torrents, see `downloads.rs` |
+//!
+//! Who is let in at all, at home and through Tailscale: `let_in` in `auth.rs`.
 
 use crate::auth::{self, Button, Claim, Sessions, Throttle};
 #[cfg(any(test, not(target_arch = "arm")))]
@@ -21,19 +23,22 @@ use crate::downloads;
 use crate::http::{form, Conn, Method, Request, Response, FILES, PUT, TORRENT};
 use crate::past::{Past, STEP};
 use crate::sys::Sys;
+use crate::tailscale::Tailnet;
 use crate::{os, page};
-use feather_common::cmd::Cmd;
+use feather_common::cmd::{Cmd, Tailscale};
 use feather_common::json::Json;
 use feather_common::settings::{self, Settings};
-use feather_common::util::{read_small, wipe};
+use feather_common::util::{now, read_small, wipe};
 use feather_common::{names, obj, password, Res};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// How long a press of the button on the front counts, as in feather-ctl
 const PRESS_SECONDS: u64 = 300;
+/// Whoever is in the tailnet shall not become the owner of a NAS that has none, for example after its login was deleted
+const AT_HOME: &str = "This NAS has no owner. Make the login at home, that is not possible through Tailscale.";
 
 pub enum Source {
     System(Sys),
@@ -137,6 +142,44 @@ impl App {
         self.conf().get("owner").as_str().unwrap_or("").to_string()
     }
 
+    // --- Tailscale, see tailscale.rs ---------------------------------------------------------------
+
+    fn tailnet(&self) -> Option<Tailnet> {
+        match &self.source {
+            Source::System(s) => Tailnet::read(&s.root.join("run/feather/tailscale.json")),
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => Tailnet::parse(&d.tailnet()),
+        }
+    }
+
+    pub fn lets_in(&self, ip: IpAddr, local: IpAddr) -> bool {
+        auth::let_in(ip, local, || self.tailnet().filter(|t| t.on)?.address)
+    }
+
+    /// Whether this visitor has come through it
+    fn from_far(&self, local: IpAddr) -> bool {
+        match &self.source {
+            Source::System(_) => auth::through_tailnet(local),
+            #[cfg(any(test, not(target_arch = "arm")))]
+            Source::Demo(d) => auth::through_tailnet(local) || d.far(),
+        }
+    }
+
+    /// The address at home, for somebody who has come another way: the one from which the NAS would speak to the internet. Nothing is
+    /// sent for that. Without a router it is the fixed one, if there is one
+    fn at_home(&self, conf: &Json) -> String {
+        let asks = || -> Option<IpAddr> {
+            let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+            s.connect("192.0.2.1:9").ok()?;
+            Some(s.local_addr().ok()?.ip()).filter(|a| auth::from_home(*a) && !a.is_loopback())
+        };
+        let fixed = || conf.get("network").items().first()?.as_str()?.split('/').next().map(str::to_string);
+        if self.is_demo() {
+            return "192.168.1.20".into();
+        }
+        asks().map(|a| a.to_string()).or_else(fixed).unwrap_or_default()
+    }
+
     // --- Where data comes from -------------------------------------------------------------------
 
     fn live(&self) -> Json {
@@ -237,7 +280,13 @@ impl App {
         let conf = self.conf();
         let me = conf.get("owner").as_str().unwrap_or("");
         let name = conf.get("name").as_str().unwrap_or("");
-        if !auth::good_host(&r.host, name, &self.set) {
+        let far = self.from_far(local);
+        // Once more: a connection can be older than what was switched off
+        if !self.lets_in(ip, local) {
+            return (Response::text(403, "Tailscale is off. Open this page at home.\n"), false);
+        }
+        let its = if far { self.tailnet().map(|t| t.name) } else { None };
+        if !auth::good_host(&r.host, name, its.as_deref().unwrap_or(""), &self.set) {
             let t = "Open this page with the name or the address of the NAS.\n";
             return (Response::text(421, t), false);
         }
@@ -259,6 +308,7 @@ impl App {
         let signed_in = token.is_some();
         let a = match (r.path.as_str(), get, token) {
             ("/api/hello", true, token) => Response::json(200, self.hello(&conf, token.as_deref(), local)),
+            ("/api/button" | "/api/claim", false, _) if far => say(403, AT_HOME),
             ("/api/button", false, _) => self.button(r, ip, &conf),
             ("/api/claim", false, _) => self.first_login(r, ip, local, &conf),
             ("/api/login", false, _) => self.login(r, ip, local, &conf),
@@ -269,6 +319,10 @@ impl App {
                 // For the menu: how many downloads are loading
                 if let (Json::Obj(o), Some(n)) = (&mut live, self.loads().and_then(|l| l.loading())) {
                     o.push(("loading".into(), Json::num(n)));
+                }
+                if let (Json::Obj(o), Some(t)) = (&mut live, self.tailnet()) {
+                    let number = r.host.split(':').next().is_some_and(|h| h.parse::<Ipv4Addr>().is_ok());
+                    o.push(("tailscale".into(), t.json(now(), far.then(|| (number, self.at_home(&conf))))));
                 }
                 Response::json(200, live.text())
             }
@@ -292,7 +346,7 @@ impl App {
                 a
             }
             (p, true, Some(_)) if p.starts_with("/get/") => self.download(me, ip, &p[5..], r),
-            ("/api/do", false, _) => self.change(r, ip),
+            ("/api/do", false, _) => self.change(r, ip, far),
             // Downloads
             (downloads::GET, true, _) => self.downloads(),
             (downloads::GET, false, _) => self.change_downloads(me, &r.body),
@@ -329,16 +383,24 @@ impl App {
             #[cfg(any(test, not(target_arch = "arm")))]
             Source::Demo(d) => d.lost(),
         };
+        let far = self.from_far(local);
+        let first_words = match phase {
+            "claim" if far => AT_HOME,
+            _ if lost => "The settings of this NAS cannot be read. Your files are still on the disks, and nothing is erased.",
+            _ => "",
+        };
         obj! {
             "ok": Json::Bool(true),
             "phase": Json::str(phase),
             // The page can say that there are 15 minutes for the button
             "first_start": Json::Bool(first),
-            // This is no new NAS: its settings cannot be read, but the files are still there. The words are here, the page has no room left
-            "lost": Json::str(if lost { "The settings of this NAS cannot be read. Your files are still on the disks, and nothing is erased." } else { "" }),
+            // What to know before one makes a login. This is no new NAS: its settings cannot be read, but the files are still there. The words
+            // are here, the page has no room left
+            "lost": Json::str(first_words),
             "name": Json::str(conf.get("name").as_str().unwrap_or("")),
             "look": Json::str(settings::look(conf.get("look").as_str())),
-            "address": Json::str(local.to_string()),
+            // Where it is at home, also if somebody has come through Tailscale. Strangers there do not hear it
+            "address": Json::Str(if far && token.is_some() { self.at_home(conf) } else { local.to_string() }),
             "demo": Json::Bool(self.is_demo()),
             "user": token.and(owner).map_or(Json::Null, Json::str),
             "token": Json::opt_str(token),
@@ -491,7 +553,7 @@ impl App {
         mark.map_or(String::new(), |m| cookie(auth::KNOWN, &m, 400 * 86400))
     }
 
-    fn change(&self, r: &Request, ip: IpAddr) -> Response {
+    fn change(&self, r: &Request, ip: IpAddr, far: bool) -> Response {
         let Some(f) = form(&r.body) else { return say(400, "Load the page again.") };
         let mut args = vec![];
         let mut secrets = String::new();
@@ -514,6 +576,10 @@ impl App {
             Ok(Cmd::ShareEmptyBin { sure: true, .. }) => return say(400, "Load the page again."),
             // The others are only for the page program itself, see nas_downloads.rs
             Ok(Cmd::Torrents(d)) if !d.for_the_page() => return say(403, "This is not for the page."),
+            // Only for the command line
+            Ok(Cmd::Tailscale(Tailscale::Server { .. })) => return say(403, "This is not for the page."),
+            // Somebody has to open the page at the new one within two minutes, and nobody can do that from far away
+            Ok(Cmd::Network { .. }) if far => return say(400, "The address can only be changed at home, not through Tailscale."),
             Ok(c) => c,
             Err(e) => return say(400, &e),
         };
@@ -612,6 +678,76 @@ mod tests {
             assert!(h.contains("HttpOnly") && h.contains("SameSite=Strict"));
             self.cookie = Some(h["Set-Cookie: ".len()..].split(';').next().unwrap().to_string());
             self.token = j.get("token").as_str().map(str::to_string);
+        }
+    }
+
+    /// Somebody in the tailnet, and the NAS there
+    const FAR: [u8; 4] = [100, 101, 1, 1];
+    const THERE: [u8; 4] = [100, 100, 1, 2];
+
+    fn from_afar(b: &Browser, method: Method, path: &str, body: &str, host: &str) -> (u16, Json, String) {
+        let origin = (method == Method::Post).then(|| format!("http://{host}"));
+        let r = Request { host: host.into(), origin, ..b.request(method, path, body) };
+        let (a, _) = b.app.answer(&r, FAR.into(), THERE.into(), None);
+        (a.status, Json::parse(std::str::from_utf8(&a.body).unwrap_or("")).unwrap_or(Json::Null), a.headers)
+    }
+
+    #[test]
+    fn who_comes_through_tailscale() {
+        let (far, there): (IpAddr, IpAddr) = (FAR.into(), THERE.into());
+        for (kind, on) in [("", false), ("tailscale-login", false), ("tailscale-failed", false), ("tailscale-connected", true)] {
+            let b = Browser::new(kind);
+            assert_eq!(b.app.lets_in(far, there), on, "{kind}");
+            assert!(!b.app.lets_in(far, [100, 100, 1, 3].into()) && !b.app.lets_in(far, [192, 168, 1, 5].into()) && !b.app.lets_in(b.ip, there));
+            assert!(b.app.lets_in(b.ip, [192, 168, 1, 5].into()));
+            // Also if the connection is older
+            assert_eq!(from_afar(&b, Method::Get, "/", "", "100.100.1.2").0, if on { 200 } else { 403 }, "{kind}");
+        }
+        let mut b = Browser::new("tailscale-connected");
+        for (host, status) in [("100.100.1.2", 200), ("nas.tail1234.ts.net", 200), ("nas", 200), ("nas.tail1235.ts.net", 421), ("evil.com", 421)] {
+            assert_eq!(from_afar(&b, Method::Get, "/", "", host).0, status, "{host}");
+        }
+        // At home that name is none of the NAS
+        assert_eq!(b.send(Request { host: "nas.tail1234.ts.net".into(), ..b.request(Method::Get, "/", "") }).0, 421);
+        // Whoever is not signed in hears nothing about it, neither the link nor where the NAS is at home
+        assert_eq!(from_afar(&b, Method::Get, "/api/live", "", "nas").0, 401);
+        let hello = |b: &Browser| from_afar(b, Method::Get, "/api/hello", "", "nas").1;
+        assert!(hello(&b).get("tailscale") == &Json::Null && hello(&b).get("address").as_str() == Some("100.100.1.2"));
+        b.sign_in();
+        assert_eq!(hello(&b).get("address").as_str(), Some("192.168.1.20"));
+        let here = |host: &str| {
+            let (_, j, _) = from_afar(&b, Method::Get, "/api/live", "", host);
+            (j.get("tailscale").get("here").as_str().unwrap().to_string(), j.get("tailscale").get("home").as_str().unwrap().to_string())
+        };
+        assert_eq!(here("nas"), ("nas.tail1234.ts.net".into(), "192.168.1.20".into()));
+        assert_eq!(here("100.100.1.2:80").0, "100.100.1.2");
+        let live = b.get("/api/live").1;
+        assert_eq!((live.get("tailscale").get("here").as_str(), live.get("tailscale").get("home").as_str()), (Some(""), Some("")));
+        // What only works at home, or only on the command line
+        let (s, j, _) = from_afar(&b, Method::Post, "/api/do", "a=network&a=auto", "nas");
+        assert!(s == 400 && j.get("text").as_str().unwrap().contains("at home"), "{s} {j:?}");
+        assert_eq!(b.post("/api/do", "a=tailscale&a=server&a=https%3A%2F%2Fvpn.example.com").0, 403);
+        // Switched off: from then on nobody is let in there, and at home all is as before
+        assert_eq!(from_afar(&b, Method::Post, "/api/do", "a=tailscale&a=off", "nas").0, 200);
+        assert_eq!(from_afar(&b, Method::Get, "/api/live", "", "100.100.1.2").0, 403);
+        assert!(!b.app.lets_in(far, there));
+        assert_eq!(b.get("/api/live").1.get("tailscale").get("says").as_str(), Some("Off"));
+    }
+
+    #[test]
+    fn no_first_setup_through_tailscale() {
+        for kind in ["first", "setup", "lost"] {
+            let b = Browser::new(kind);
+            let Source::Demo(d) = &b.app.source else { unreachable!() };
+            d.connect();
+            let (_, hello, _) = from_afar(&b, Method::Get, "/api/hello", "", "nas");
+            assert_eq!((hello.get("phase").as_str(), hello.get("lost").as_str()), (Some("claim"), Some(AT_HOME)), "{kind}");
+            for (path, body) in [("/api/button", "id="), ("/api/claim", "code=&name=eve&password=long-enough-7"), ("/api/claim", "")] {
+                let (s, j, h) = from_afar(&b, Method::Post, path, body, "nas");
+                assert_eq!((s, j.get("text").as_str(), h.contains("Set-Cookie")), (403, Some(AT_HOME), false), "{kind} {path}");
+            }
+            assert_ne!(b.get("/api/hello").1.get("lost").as_str(), Some(AT_HOME), "at home it is as before");
+            assert_ne!(b.post("/api/button", "id=").0, 403, "{kind}");
         }
     }
 

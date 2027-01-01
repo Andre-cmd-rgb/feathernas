@@ -20,6 +20,7 @@ mod os;
 mod page;
 mod past;
 mod sys;
+mod tailscale;
 mod undo;
 mod zip;
 
@@ -48,6 +49,8 @@ const HELP: &str = "featherd [--listen ADDRESS:PORT] [--demo[=setup|first|lost|c
   --demo=failed   a disk stopped working, and there are notes about what happened
   --demo=readonly the disks refuse to be written, and there is no internet
   --demo=downloads-WORD   the page Downloads: off, novpn, waiting, offline, full, failed
+  --demo=tailscale-WORD   the window in the Settings: loading, waiting, starting, login, approval, connected, soon, expired, failed,
+                          or far: this page has come through it. Without a WORD it is off, and plays them all once it is on
   --root DIR      uses the files of a system copy in DIR (for tests)";
 
 fn main() -> ExitCode {
@@ -133,7 +136,9 @@ fn serve(listener: TcpListener, app: Arc<App>) {
             }
         };
         let ip = peer.ip().to_canonical();
-        if !auth::from_home(ip) {
+        // Which address of ours somebody has opened says by which way they have come
+        let local = stream.local_addr().map_or(ip, |a| a.ip().to_canonical());
+        if !app.lets_in(ip, local) {
             continue;
         }
         let stream = Arc::new(stream);
@@ -157,7 +162,7 @@ fn serve(listener: TcpListener, app: Arc<App>) {
         let r = std::thread::Builder::new().stack_size(STACK).spawn({
             let slots = slots.clone();
             move || {
-                connection(&app, &stream, ip, &trusted);
+                connection(&app, &stream, ip, local, &trusted);
                 slots.lock().unwrap().retain(|x| !Arc::ptr_eq(&x.stream, &stream));
             }
         });
@@ -167,9 +172,8 @@ fn serve(listener: TcpListener, app: Arc<App>) {
     }
 }
 
-fn connection(app: &App, stream: &TcpStream, ip: IpAddr, trusted: &AtomicBool) {
+fn connection(app: &App, stream: &TcpStream, ip: IpAddr, local: IpAddr, trusted: &AtomicBool) {
     let _ = stream.set_nodelay(true);
-    let local = stream.local_addr().map(|a| a.ip().to_canonical()).unwrap_or(ip);
     let mut c = http::Conn::new(stream);
     // A limit, so that no single connection lives for ever
     for _ in 0..1000 {

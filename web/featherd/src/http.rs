@@ -676,7 +676,7 @@ mod tests {
             }
             if let Ok(Some((r, n))) = parse(&b) {
                 assert!(n <= b.len() && (r.length <= MAX_BODY as u64 || r.path == PUT || r.path == FILES));
-                crate::auth::good_host(&r.host, "nas", &set);
+                crate::auth::good_host(&r.host, "nas", "nas.tail1234.ts.net", &set);
                 crate::auth::Sessions::default().find(r.cookie.as_deref(), Instant::now());
             }
             let _ = form(&b);
