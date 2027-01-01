@@ -360,13 +360,22 @@ def home_sees(ports=TRIED):
     return there(ask)
 
 
+def only_ipv4():
+    """As in the kernel of the NAS. With IPv6, a new interface gets an address and talks by itself"""
+    for f in ("all", "default"):
+        if os.path.exists(f"/proc/sys/net/ipv6/conf/{f}"):
+            sh(f"echo 1 > /proc/sys/net/ipv6/conf/{f}/disable_ipv6")
+
+
 def network():
     """Two computers: this one is the NAS. The other is everybody at home, and the internet behind it"""
     global HOME_NET
+    only_ipv4()
     sh("ip link set lo up; ip link add eth0 type veth peer name home")
     ready, go = os.pipe(), os.pipe()
     if not os.fork():
         os.unshare(os.CLONE_NEWNET)
+        only_ipv4()
         os.write(ready[1], b"x")
         os.read(go[0], 1)
         sh(f"ip link set lo up; ip addr add {HOME}/24 dev home; ip addr add {OUTSIDE}/32 dev lo; ip addr add {PHONE}/32 dev lo; ip link set home up")
