@@ -1252,7 +1252,7 @@ const needRepair = once(() => bring('/repair-@MORE@.js', () => repair));
 function steps(...what) {
   if (repair) return repair(...what);
   const card = h('section', { class: 'card' }, h('h2', {}, 'What to do now'));
-  needRepair().then(why => { why ? card.append(h('p', { class: 'soft' }, why === 'old' ? 'This page is from before an update.' : SILENT), button('Load the page again', () => location.reload())) : card.replaceWith(repair(...what)); });
+  needRepair().then(why => { why ? card.append(h('p', { class: 'soft' }, why === 'old' ? 'This page is from before an update.' : SILENT), button('Load the page again', () => location.reload())) : card.replaceWith(repair(...what) || ''); });
   return card;
 }
 function storage() {

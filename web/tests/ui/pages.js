@@ -85,6 +85,8 @@ async function test() {
 		nas.says = a => ({ ok: true, text: a.startsWith('disks plan') ? JSON.stringify({ token: 'T', word: 'ERASE MY FILES', disks: both }) : '' });
 		const state = (modes, disks) => ({ data: 'failed', mode: 'stripe', modes, looking: false, disks: disks.map(d => ({ ...d, state: 'feather', detail: 'x', files: true })) });
 		nas.state.scan = state([], both); await news({ disks: both }); await go('disks'); await wait(300); ok(!/What to do now/.test(main()), 'not if the NAS would not take them', main());
+		// The same when the script of the steps has just been loaded. `its`: the test has it already
+		const its = repair, box = h('div'); repair = null; box.append(steps(null, null, false, false, '', false)); repair = its; await wait(100); ok(box.textContent === '', 'nothing to do is not a word', box.textContent);
 		nas.state.scan = state(['mirror', 'separate', 'stripe', 'single'], both); await news(); await wait(300); ok(/Push both disks in until they click, and restart the NAS\./.test(main()) && /folders come back empty, for the same people/.test(main()) && !by('Set up as Safe').checkVisibility(), 'first what costs nothing, and the rest is behind a press', main());
 		$('details summary').click(); await wait(100); const names = all('details button').map(b => b.textContent).join(); ok(names === 'Set up as Safe,Set up as Big,Set up as Separate', 'the three ways for two disks', names);
 		sent.length = 0; by('Set up as Big').click(); await wait(300); ok(sent.join() === 'disks plan big sda sdb' && /Erase both disks/.test($('dialog').textContent) && /ERASE MY FILES/.test($('dialog').textContent), 'both are erased, and only after the longer word', [sent, $('dialog')?.textContent]);
