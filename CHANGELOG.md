@@ -42,6 +42,8 @@ What people who use or build featherNAS notice. The newest release is at the top
 - **The repair in the flash memory also works after the settings were lost or forgotten.** `flash-ctl install` began the installation once more then.
 - `flash-ctl` refuses a build of your own if its name does not fit into the flash memory, and a new build with such a name stops at once.
 - After an update that did not start, the page also says that it may have been a power cut.
+- **A program that moves a part of a large file to another place in the same file gets the right content.** If the NAS did this copy by itself, and the old and the
+  new place overlapped, some parts of the new place were wrong. Copies from one file to another, as the Explorer makes them, did not have this.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.

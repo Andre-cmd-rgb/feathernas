@@ -3208,6 +3208,8 @@ def server_limits(s):
     check(r == {"refused": [0xc0000022], "after": 0}, f"700 refused requests on one connection, then a right one: {r}")
     r = raw("sessions")
     check(r["sessions"] == 64, f"logins on one connection: {r}")
+    r = raw("inside")
+    check(r == {"wrong": {}, "copies": 8}, f"copies inside one file, damaged pages for each: {r}")
     # Many tries at a folder of somebody else, on one connection, and then the own folder
     n.sh("printf '\\n[Other]\\n\\tpath = /srv/data/Files\\n\\tvalid users = nobody-here\\n' >> /etc/ksmbd/ksmbd.conf; ksmbd.control --reload; /usr/lib/feather/sharing")
     out = n.smb("; ".join(["tdis"] + ["tcon Other"] * 70 + ["tcon Files", "ls"]))

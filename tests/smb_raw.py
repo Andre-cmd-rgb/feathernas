@@ -7,6 +7,7 @@
   smb_raw.py PORT USER%PASSWORD SHARE refused    700 requests without a signature, then one with
   smb_raw.py PORT USER%PASSWORD SHARE sessions   how many times one connection can sign in
   smb_raw.py PORT USER%PASSWORD SHARE signing    requests with and without a signature
+  smb_raw.py PORT USER%PASSWORD SHARE inside     copies inside one file, by the server, where old and new place overlap
 Prints one line of JSON.
 """
 import json
@@ -19,6 +20,8 @@ from impacket import smb3structs as s3
 
 EXCLUSIVE, UNLOCK, NOW = 2, 4, 0x10
 PENDING = 0x103
+READ_WRITE = 0x12019f
+RESUME_KEY, COPY_CHUNKS = 0x140078, 0x1480f2
 
 
 class Client:
@@ -54,6 +57,13 @@ class Client:
         p = s3.SMB2Packet(self.c._NetBIOSSession.recv_packet(seconds).get_trailer())
         return p["Status"], p
 
+    def ask(self, command, body):
+        self.send(command, body)
+        status, p = self.answer()
+        while status == PENDING:
+            status, p = self.answer()
+        return status, p["Data"]
+
     def open(self, name, access, disposition):
         n = name.encode("utf-16le")
         self.send(s3.SMB2_CREATE, struct.pack("<HBBIQQIIIIIHHII", 57, 0, 0, 2, 0, 0, access, 0, 7, disposition, 0, 120, len(n), 0, 0) + n)
@@ -63,6 +73,26 @@ class Client:
 
     def lock(self, file, flags):
         return self.send(s3.SMB2_LOCK, struct.pack("<HHI16sQQII", 48, 1, 0, file, 0, 10, flags, 0))
+
+    def write(self, file, at, data):
+        return self.ask(s3.SMB2_WRITE, struct.pack("<HHIQ16sIIHHI", 49, 112, len(data), at, file, 0, 0, 0, 0, 0) + data)[0]
+
+    def read(self, file, at, size):
+        status, d = self.ask(s3.SMB2_READ, struct.pack("<HBBIQ16sIIIHHB", 49, 0x50, 0, size, at, file, 0, 0, 0, 0, 0, 0))
+        assert status == 0, f"read: {status:#x}"
+        return d[d[2] - 64:][:struct.unpack("<I", d[4:8])[0]]
+
+    def ioctl(self, code, file, data, room):
+        status, d = self.ask(s3.SMB2_IOCTL, struct.pack("<HHI16sIIIIIIII", 57, 0, code, file, 120, len(data), 0, 0, 0, room, 1, 0) + data)
+        at, size = struct.unpack("<II", d[32:40]) if len(d) >= 48 else (0, 0)
+        return status, d[at - 64:][:size] if size else b""
+
+    def copy(self, source, to, chunks):
+        """The server copies by itself. Chunks are (from, to, length). -> status, how many bytes it says it has copied"""
+        status, key = self.ioctl(RESUME_KEY, source, b"", 32)
+        assert status == 0, f"resume key: {status:#x}"
+        status, d = self.ioctl(COPY_CHUNKS, to, key[:24] + struct.pack("<II", len(chunks), 0) + b"".join(struct.pack("<QQII", *c, 0) for c in chunks), 12)
+        return status, struct.unpack("<III", d)[2] if len(d) == 12 else None
 
 
 def locks(*who):
@@ -142,6 +172,21 @@ def signing(*who):
     return {"signed": signed, "unsigned": a.answer()[0]}
 
 
+def inside(*who):
+    """Somebody who inserts or removes something in a large file moves the rest like this. What is read for the second part may not be overwritten already"""
+    a, size = Client(*who), 1 << 20
+    f = a.open("inside.bin", READ_WRITE, 5)
+    old = b"".join(struct.pack("<II", i, ~i & 0xffffffff) for i in range(size // 8))
+    answers, wrong = [], {}
+    for source, to, n in (0, 65536, 524288), (0, 4096, 262144), (65536, 0, 524288), (4096, 0, 262144), (0, 100, 200000), (100, 0, 200000), (8192, 8192, 65536), (0, 524288, 524288):
+        written = {a.write(f, at, old[at:at + 65536]) for at in range(0, size, 65536)}
+        answers.append([*written, *a.copy(f, f, [(source, to, n)])] == [0, 0, n])
+        want = old[:to] + old[source:source + n] + old[to + n:]
+        got = b"".join(a.read(f, at, 65536) for at in range(0, size, 65536))
+        wrong[f"{source} {to} {n}"] = sum(got[at:at + 4096] != want[at:at + 4096] for at in range(0, size, 4096)) + (len(got) != len(want))
+    return {"wrong": {k: v for k, v in wrong.items() if v}, "copies": answers.count(True)}
+
+
 if __name__ == "__main__":
     port, login, share, what = sys.argv[1:]
-    print(json.dumps({"locks": locks, "cancels": cancels, "refused": refused, "sessions": sessions, "signing": signing}[what](int(port), *login.split("%", 1), share)))
+    print(json.dumps({"locks": locks, "cancels": cancels, "refused": refused, "sessions": sessions, "signing": signing, "inside": inside}[what](int(port), *login.split("%", 1), share)))
