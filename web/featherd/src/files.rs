@@ -35,7 +35,7 @@
 use crate::api::App;
 use crate::http::{raw_form, Conn, Out, Request, Response};
 use crate::os::StepBack;
-use crate::undo::{Moves, Portion, Running, Undo};
+use crate::undo::{Again, Moves, Portion, Running, Undo, WAIT};
 use crate::zip::Zip;
 use feather_common::files::{Found, Stick};
 use feather_common::json::{quote_name, Json};
@@ -311,7 +311,7 @@ pub enum Work {
     List { at: Spot },
     Count { at: Spot },
     Delete { at: Spot, names: Vec<Name>, how: Delete, id: Running },
-    Undo { id: String, sure: bool },
+    Undo { id: Running, sure: bool },
     Back { moves: Moves, sure: bool },
     /// `who`: only what this person has deleted
     Bin { who: String },
@@ -629,10 +629,13 @@ impl App {
         let ok = || yes(obj! { "ok": Json::Bool(true) });
         let one = || a.names.first().filter(|_| a.names.len() == 1).ok_or(OLD_PAGE);
         if a.word == "undo" {
-            if !self.kept.undo.wait(&a.id) {
-                return Err("It is too late to undo this.".into());
-            }
-            return job(Work::Undo { id: a.id, sure: a.sure });
+            return match self.kept.undo.again(&a.id, WAIT) {
+                Again::Yours(id) => job(Work::Undo { id, sure: a.sure }),
+                Again::Back => Ok(ok()),
+                // With the number, so that the page offers it again
+                Again::Busy => Ok(Response::json(400, end(Err(BUSY.into()), Some(&a.id), ""))),
+                Again::Late => Err("It is too late to undo this.".into()),
+            };
         }
         // The page never changes the bin itself, only what is in it
         let bin = |names: &[Name]| a.at.path.is_empty() && names.iter().any(|n| n == BIN.as_bytes());
@@ -930,10 +933,13 @@ impl App {
                 o.write_all(end(r, undo, "deleted").as_bytes())
             }
             Work::Undo { id, sure } => {
-                // Who lost the connection and presses again waits for this one
-                let _on = self.kept.undo.start(id.clone());
-                let (r, rest) = put_back(store, me, &self.kept.undo.take(&id), sure, o, &mut due);
-                let undo = self.kept.undo.add(&id, rest).then_some(&id[..]);
+                let (r, rest) = put_back(store, me, &self.kept.undo.take(&id.1), sure, o, &mut due);
+                let whole = rest.is_empty();
+                let undo = self.kept.undo.add(&id.1, rest).then_some(&id.1[..]);
+                // Who lost the connection and asks again waits for this one, and hears that it is done
+                if whole {
+                    self.kept.undo.all_back(&id.1);
+                }
                 o.write_all(end(Ok(r), undo, "put back").as_bytes())
             }
             Work::Back { moves, sure } => {

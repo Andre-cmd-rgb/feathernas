@@ -485,6 +485,8 @@ while (n := len(os.listdir(on_disk("lots")))) == 26000 and time.time() < end:
 s.close()
 r = last(ask("undo", id=mine))
 ok(26000 < n and r["ok"] and len(os.listdir(on_disk("lots"))) == 30000, "a second Undo waits for the first one", (n, r, len(os.listdir(on_disk("lots")))))
+r = last(ask("undo", id=mine))
+ok(r["ok"] and len(os.listdir(on_disk("lots"))) == 30000, "and if the first one is finished by then, it is not too late", r)
 ask("del", names=["lots", "three"], how="gone")
 ask("del", "2026", names=["a.txt"], how="bin")
 ok(last(binned("back", ["2026", "a.txt"]))["ok"] and os.path.exists(on_disk("2026", "a.txt")), "back from the bin by hand", tree())
