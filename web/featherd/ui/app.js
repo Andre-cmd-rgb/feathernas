@@ -2854,12 +2854,13 @@ function stepDisks(looked) {
   }
   if (!found.length) return wizard(2, '', title('No disks found'), h('p', {}, 'Push a disk into the NAS until it clicks, wait a moment and look again.'), again(), foot(1));
 
+  draft.kept = 0;
   const earlier = found.find(d => d.state === 'feather' && d.detail);
   const dark = found.find(d => d.state === 'unknown');
   const why = [failed && h('p', { class: 'error', role: 'alert' }, failed.text), dark && h('p', { class: 'near' }, icon('warn'), h('span', {}, bayName(dark) + ' cannot be read at an important place, and may have files. Restart the NAS before you erase anything.'))];
   if (earlier && !draft.erase) {
     return wizard(2, '', title('These disks already have your files'), h('p', {}, 'They were used with featherNAS before. You can go on with everything that is on them.'), why,
-      h('div', { class: 'acts' }, button('Keep my files', async () => await adopt(earlier) && working(), 'main')),
+      h('div', { class: 'acts' }, button('Keep my files', async () => { if (await adopt(earlier)) { draft.kept = 1; working(); } }, 'main')),
       hidden(button('Erase them and start over', () => { draft.erase = 1; stepDisks(true); })), foot(1));
   }
 
@@ -2907,7 +2908,7 @@ function working() {
 
 function stepFolder() {
   if (shares().length) return finish(shares()[0].name);
-  const name = keep(field('Folder name', { value: draft.folder ?? 'Photos', maxlength: 32, required: true, autocapitalize: 'words' }), 'folder');
+  const name = keep(field('Folder name', { value: draft.folder ?? (draft.kept ? '' : 'Photos'), maxlength: 32, required: true, autocapitalize: 'words' }), 'folder');
   // Whoever the NAS knows already has a row: also those who were added here before the folder was refused, or the page was loaded again
   const may = {}, rows = h('div'), added = h('div'), all = h('fieldset', {}, rows, added), extra = [];
   // The folder that got no answer
@@ -2929,7 +2930,8 @@ function stepFolder() {
     n.input.focus();
   });
   all.append(h('div', { class: 'acts' }, more));
-  wizard(3, 'input', stepForm([h('h1', {}, 'Make your first folder'), h('p', {}, 'You can add more folders and people later.'), name,
+  wizard(3, 'input', stepForm([h('h1', {}, draft.kept ? 'Share your folders again' : 'Make your first folder'),
+    h('p', {}, draft.kept ? 'Your files are still there, but the NAS does not know any more which folders were shared. Give a folder exactly the name that it had, and its files are back. Add the others later, on the page Folders.' : 'You can add more folders and people later.'), name,
     all], 2, 'Finish', async () => {
     const twice = [...Object.keys(may), ...extra.map(x => x.n.text())].find((n, i, a) => a.indexOf(n) < i);
     if (twice) return twice + ' is there twice. Leave one out.';
