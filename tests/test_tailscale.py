@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -134,8 +135,11 @@ def tcp(sport, dport, flags, seq=1000):
 
 class Program:
     """What the service believes to be Tailscale's program"""
+    all = []
 
     def __init__(self, s):
+        self.tun = None
+        self.all.append(self)
         self.ctl, _ = s.door.accept()
         self.ctl.settimeout(15)
         hello, fds, _, _ = socket.recv_fds(self.ctl, 300, 2)
@@ -471,7 +475,9 @@ def only_these_ports():
     p.send(packet(PHONE, US, 1, struct.pack("!BBHHH", 13, 0, 0, 1, 1) + b"\0" * 12))  # what time is it?
     check(p.packets() == [], "UDP, or another question than a ping")
     p.send(packet(PHONE, US, 1, struct.pack("!BBHHH", 8, 0, 0, 1, 1) + b"hello"))
-    check(p.packets() == [(PHONE, 1, 0, 0)], "no answer to a ping")
+    got = p.packets() or p.packets(5)  # a busy computer may need longer
+    if got != [(PHONE, 1, 0, 0)]:
+        raise AssertionError(f"after a ping: {got}\n{sh('grep Icmp /proc/net/snmp; grep . /proc/sys/net/ipv4/icmp_*; nft list ruleset')}")
     # Nothing in the NAS opens a connection into the tailnet
     for kind, x in ((socket.SOCK_STREAM, 80), (socket.SOCK_STREAM, 445), (socket.SOCK_DGRAM, 53)):
         for port in (0, 80 if kind == socket.SOCK_DGRAM else 0):
@@ -856,15 +862,23 @@ if __name__ == "__main__":
             sys.exit(os.waitstatus_to_exitcode(status))
     sh("mount -t tmpfs srv /srv && mkdir /srv/data && mount -t tmpfs data /srv/data")
     network()
-    S = System(sys.argv[1])
+    S, failed = System(sys.argv[1]), []
     try:
         until(lambda: S.page(), "the service does not start")
         tests = (*ALL, *([real] if os.environ.get("TAILSCALE_IMAGE") and os.environ.get("TAILSCALE_WORLD") else []))
         for f in (f for f in (*tests, hangs) if (f.__name__ in sys.argv[2:] if sys.argv[2:] else f is not hangs)):
-            f()
+            try:
+                f()
+                print("ok   ", f.__name__, flush=True)
+            except Exception:  # the others may say more about it
+                traceback.print_exc(file=sys.stdout)
+                failed.append(f.__name__)
+                for p in Program.all:
+                    p.let_go()
             S.reset()
-            print("ok   ", f.__name__, flush=True)
     finally:
         S.ends = True
         sh(f"umount {S.root}/proc")
         shutil.rmtree(S.root)
+    if failed:
+        sys.exit(f"FAILED: {' '.join(failed)}")
