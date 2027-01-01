@@ -3929,6 +3929,10 @@ def downloads(s):
     owner = n.sh("stat -c '%U' /srv/data/.feather/torrents/open/state/settings.json")
     check(owner == "feather-torrents", f"it writes its settings itself: {owner}")
     note("Memory of Transmission at rest", re.search(r"VmRSS:\s*(.*)", out).group(1))
+    # The last digit of the flags: 0 is only to read
+    out = n.sh("p=$(pidof transmission-daemon); cd /proc/$p/fd; for f in *; do grep -q '^flags:.*0$' ../fdinfo/$f 2> /dev/null || readlink $f; done; true").split("\n")
+    own = ("/run/feather/part/torrents/world/", "/run/feather/torrents.logs/log", "socket:", "pipe:", "anon_inode:")
+    check(len(out) > 5 and all(x.startswith(own) for x in out), f"open for writing: {out}")
     check("not permitted" in n.ssh("chpst -u nobody ls /srv/data/.feather/torrents 2>&1; chpst -u feather ls /srv/data/.feather/torrents 2>&1").lower() or "denied" in n.ssh("chpst -u feather ls /srv/data/.feather/torrents 2>&1").lower(), "others see the folder of the torrents")
 
     # A folder with many files, into the standard folder, and the PC opens it

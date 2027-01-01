@@ -40,7 +40,8 @@ run)
 	# The way can be changed only while Downloads is off. From here to the end of Transmission this lock says that it is on. What only
 	# waits or loads does not get it (8>&-), because it could outlive this script
 	umask 077
-	exec 8>> $run/torrents.lock
+	: >> $run/torrents.lock
+	exec 8< $run/torrents.lock # to read, which is enough for a lock
 	umask 022
 	flock 8
 	[ "$(conf on)" = yes ] || exit
