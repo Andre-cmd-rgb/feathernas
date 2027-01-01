@@ -219,6 +219,8 @@ cat ~/.cache/feathernas/br/target/usr/share/feather/authorized_keys
 go further than step 7 with a system of your own: step 8 writes the new settings, and they should go to no NAS yet.
 
 If `~/feathernas` is there already, `git -C ~/feathernas pull` gets the newest state. Then go on with `cd ~/feathernas`. The last command must print your public key. Without `UPDATE_URL` the NAS never asks for updates.
+**Downloads and Tailscale do not work with your own build** until a release comes that is newer than it: the NAS refuses a program for them that is older than
+itself, and only the releases have signed ones.
 
 To see your system run before it goes on the NAS, `make test T=smb` starts one in an emulator. The image must stay below
 14 MB, and it has to unpack fast enough. That is only a question if you have changed the kernel, see
