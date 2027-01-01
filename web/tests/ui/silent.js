@@ -40,6 +40,13 @@ async function test() {
 		clear(); answers.push(yes(0), [401, { ok: false, text: 'Sign in first.' }]); await upload(files(4)); await wait(300); ok($('input[type=password]') && /film1\.mp4/.test(said()) && /2 more files/.test(said()), 'a login that has ended in the middle of it: the sign-in comes, and what is missing stays on the screen', [document.body.innerText]);
 		window.XMLHttpRequest = real; nas.out = false; await start(); await wait(300);
 	});
+	await one('a tab that nobody looks at', async () => {
+		nas.files = body => /do=check/.test(body) ? [{ ok: true, free: 5e11, taken: [], folders: [] }] : [head(), { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(200); clear(); const real = window.XMLHttpRequest; let end;
+		window.XMLHttpRequest = class { upload = {}; open() {} setRequestHeader() {} abort() {} send() { end = () => { Object.assign(this, { status: 200, responseText: '{"ok":true,"name":"film.mp4"}' }); this.onload(); }; } };
+		const lives = async () => { const n = asked.filter(x => x === 'live').length; await wait(7000); return asked.filter(x => x === 'live').length - n; }, hide = yes => { Object.defineProperty(document, 'hidden', { get: () => yes, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); };
+		upload([{ dir: F.path, name: 'film.mp4', file: new File(['x'], 'film.mp4') }]); await until(() => end, 5); hide(true); await wait(500); let n = await lives(); ok(n > 1, 'a long upload in a tab that nobody looks at keeps the login, which ends after an hour without use', n);
+		end(); await wait(300); const done = /film\.mp4 is on the NAS/.test(said()); await wait(2500); n = await lives(); ok(done && !n, 'and nothing is asked there any more when it is done', [done, n]); hide(false); delete document.hidden; window.XMLHttpRequest = real;
+	});
 	await one('cancel', async () => {
 		nas.files = body => /do=check/.test(body) ? [{ ok: true, free: 5e11, taken: [], folders: [] }] : [head(), { ok: true }]; await go('folders'); await go('folders/Photos'); await wait(200); clear(); const real = window.XMLHttpRequest, tokens = [];
 		window.XMLHttpRequest = class { upload = {}; open() {} setRequestHeader(k, v) { if (k === 'X-Feather-Token') this.token = v; } abort() {} send() { tokens.push(this.token); setTimeout(() => { const good = this.token === nas.hello.token; this.status = good ? 200 : 403; this.responseText = JSON.stringify(good ? { ok: true, name: 'a.mp4' } : { ok: false, text: 'This page is out of date.' }); this.onload(); }, 50); } };

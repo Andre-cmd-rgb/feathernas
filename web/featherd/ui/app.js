@@ -823,8 +823,8 @@ async function refresh() {
 
 async function poll() {
   clearTimeout(timer);
-  // Nothing runs while nobody looks at the page
-  if (document.hidden || quiet || !me.user) return;
+  // Nothing runs while nobody looks at the page. But one large file can take longer than an unused login lasts, and the next one needs it
+  if ((document.hidden && !up.xhr) || quiet || !me.user) return;
   try {
     const now = await ask('live');
     // After a sleep of this device or a restart of the NAS, the NAS knows what happened in between

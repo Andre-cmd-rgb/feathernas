@@ -6,6 +6,7 @@ What people who use or build featherNAS notice. The newest release is at the top
 ## Next
 - **Reach the NAS from anywhere, with [Tailscale](docs/guide.md#from-anywhere-with-tailscale):** the page and your folders, without an open port in your router. Settings, Network, "Tailscale",
   "Switch on", and sign in once. It is off until then, and nothing of it is loaded before. You need an account at Tailscale, which is another company and not ours. Not tried on a real NAS yet.
+- **A long upload goes on when you look at another tab.** If one file took more than an hour, the page was signed out meanwhile, and the files after it were not uploaded.
 
 ## v1.1.0
 Faster copies, and USB sticks on the page. An update takes it in with a click, and the settings and files stay.
