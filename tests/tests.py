@@ -4579,7 +4579,7 @@ def tailscale(s):
 
     # What the program may do: nothing
     out = n.sh("p=$(pidof tailscale); grep -E '^(Uid|Gid|Groups|CapEff|CapPrm|NoNewPrivs|Seccomp|VmRSS|Threads)' /proc/$p/status; readlink /proc/$p/root; cat /proc/$p/oom_score_adj; cut -d' ' -f19 /proc/$p/stat")
-    for want in ("Uid:\t905\t905\t905\t905", "Gid:\t905\t905\t905\t905", "CapEff:\t0000000000000000", "CapPrm:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2", "/run/feather/part/tailscale/world", "\n700\n10"):
+    for want in ("Uid:\t905\t905\t905\t905", "Gid:\t905\t905\t905\t905", "CapEff:\t0000000000000000", "CapPrm:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2", "Seccomp_filters:\t2", "/run/feather/part/tailscale/world", "\n700\n10"):
         check(want in out, f"{want!r} is missing: {out}")
     note("Tailscale: memory of its program", re.search(r"VmRSS:\s*(.*)", out).group(1))
 
