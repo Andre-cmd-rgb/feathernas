@@ -2012,15 +2012,18 @@ def quiet_log(s):
     check(n.wait(lambda: "wrong for the third time" in n.sh("dmesg"), 90, 3), f"the log does not have the reason again after ten minutes: {n.sh('dmesg | grep ksmbd | tail -20; cat /run/feather/ksmbd.again')}")
     n.sh("cp /tmp/good /etc/ksmbd/ksmbd.conf")
     check(n.wait(lambda: n.sh("/usr/lib/feather/sharing; echo $?") == "0", 90, 2), "it does not come back after the second loop")
-    # Its worker crashes again and again, and it waits longer. It must end all the same when it is told to
+    # Its worker crashes again and again, and it waits longer. It must end all the same when it is told to. Without the watcher, as when the NAS
+    # stops: after the long silence above it may just be starting the file server again
+    n.sh("sv -w 20 force-stop watch || true")
     for i in range(6):
         check(n.wait(lambda: n.sh(worker), 15, 0.5), f"no worker after {i} crashes")
         n.sh(f"kill -ABRT $({worker})")
     time.sleep(3)
     check(n.sh("pidof ksmbd.mountd | wc -w") == "1" and n.sh(worker) == "", "it does not wait: this proves nothing")
     n.ssh("sv -w 10 stop ksmbd", seconds=60)
-    check(n.code == 0 and n.sh("pidof ksmbd.mountd || true") == "", f"it does not end while it waits: {n.code} {n.err}")
-    n.sh("sv start ksmbd")
+    code, left = n.code, n.sh("pidof ksmbd.mountd || true")
+    check(code == 0 and left == "", f"it does not end while it waits: {code}, still there: {left!r} {n.sh('ps | grep -E [k]smbd; dmesg | tail -20')}")
+    n.sh("sv start ksmbd; sv start watch")
     check(n.wait(lambda: n.sh("/usr/lib/feather/sharing; echo $?") == "0", 60, 2), "it does not start again")
     # A program that begins to answer and then hangs, or ends badly, is not a healthy one
     head = "printf '%28s    %s\\n' Name Comment"
@@ -5017,7 +5020,10 @@ def moved_disks(s):
     check([x["state"] for x in d["disks"]] == ["feather", "feather"], f"{d}")
     b.do("disks", "adopt", d["disks"][0]["detail"])
     check(n.wait(lambda: s.status()["state"] == "ok", 120, 2), f"adopt: {s.status()} {n.ssh('dmesg | tail -20')}")
-    check(n.wait(lambda: '"run"' not in json.dumps(b.ask("/api/live")[1].get("job", "")), 60, 2), f"{b.ask('/api/live')}")
+    # It looks through the disks, starts the file server again and stores the settings twice. On a PC with seven emulators that took 37 s
+    began = n.now()
+    check(n.wait(lambda: '"run"' not in json.dumps(b.ask("/api/live")[1].get("job", "")), 300, 2), f"{b.ask('/api/live')}")
+    note("From the mirror in use to the end of \"Opening your data\"", f"{n.now() - began:.0f} s, emulator")
     b.do("setup", "finish")
     out = n.smb("get hello back.txt")
     check(n.code == 0 and open(os.path.join(n.work, "back.txt")).read() == "hello\n", f"the old account on the old folder: {out}")

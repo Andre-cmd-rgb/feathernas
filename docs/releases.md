@@ -148,8 +148,7 @@ turns a tag into both, on GitHub and on the PC.
   [the guide](install.md#begin-with-nothing) says to take such a disk out. To choose one of them is on the [roadmap](roadmap.md#after-10).
 - [x] `test_uboot.py`, `test_image.py` and `test_qts.py` have run with the real files, see [boot/README.md](../boot/README.md#tests), on the
   commit that gets the tag or with the same `boot/`: the workflow **Real start program**. The imitation cannot say whether the real U-Boot
-  understands the settings. Seen on 26 December 2026 in run 51872288004: all three green. Since then `boot/` is the same but for
-  `test_image.py`, whose parts can now run at the same time.
+  understands the settings. Seen on 2 January 2027 in run 53297547761: all three green. Since then `boot/` is the same.
 
 ## Make a release
 1. In [CHANGELOG.md](../CHANGELOG.md), the part at the top must have the name of the release: `## v1.0.0`, not "Next". Without it, **Release** stops
