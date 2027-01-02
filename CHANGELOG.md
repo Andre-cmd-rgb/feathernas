@@ -13,6 +13,7 @@ What people who use or build featherNAS notice. The newest release is at the top
   was back already.
 - **What you delete while a long list is still loading stays away.** It was deleted, but came back in the list.
 - **The page says why a fifth download at once does not begin.** The browser only showed a failed file with a number as its name.
+- **Small files that you download quickly one after another all arrive.** While the NAS had other work to do, it could take the last ones for still running and refuse the next.
 - **The page opens by the name of the NAS while it starts**, and says that it starts. Before, this only worked with its address.
 - **Signing in also works while very many devices ask for the page at once.**
 - **The button on the front answers within seconds,** whatever else is waiting for the NAS.

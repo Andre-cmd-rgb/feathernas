@@ -6,7 +6,7 @@
 #                     same input, else built here and put into DIR for the others. Prints name=... and new=true or false. "build" goes on with it.
 #                     tailscale needs none: that of Go is fetched
 # parts.sh build NAME DIR [VERSION]  builds DIR/NAME.tar.xz, and the compiler before if it is not there. VERSION: of a release.
-#                     Without one it is for the tests, which for tailscale need DIR/tailscale-world too
+#                     Without one it is for the tests, which for tailscale need DIR/tailscale-world-* too
 # parts.sh sources NAME DIR VERSION  DIR/NAME-sources.tar, source and licences of everything in it. Builds nothing
 # Env: WORK, OUT, BUILD_CONTAINER; for get and compiler GH_TOKEN
 # SPDX-License-Identifier: GPL-2.0-or-later
@@ -88,7 +88,7 @@ build)
 	cp "$OUT/feathernas-$part-$VERSION.tar.xz" "$3/$part.tar.xz"
 	if [ "$part" = tailscale ] && [ -z "${4:-}" ]; then
 		bash parts/tailscale/build.sh world > "$log" 2>&1 || { tail -n 60 "$log"; failed "Part $part" "its tailnet for the tests does not build"; }
-		cp "$OUT/tailscale-world" "$3/"
+		cp "$OUT"/tailscale-world-* "$3/"
 	fi
 	size=$(stat -c %s "$3/$part.tar.xz")
 	most=$(sed -n "s/^$part) most=\([0-9]*\).*/\1/p" rootfs/overlay/usr/lib/feather/part)

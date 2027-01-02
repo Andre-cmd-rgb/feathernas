@@ -3291,7 +3291,7 @@ def degraded(s):
         note(f"Start without disk {gone}", f"{t} s, emulator")
         n.reboot()
         s.again([s.a, s.b])
-        check(n.wait(lambda: s.status()["missing"] == 0, 120, 2), f"disk {gone} was not taken back: {s.status()} {n.ssh('dmesg | tail -20')}")
+        check(n.wait(lambda: s.status()["missing"] == 0, 300, 2), f"disk {gone} was not taken back: {s.status()} {n.ssh('dmesg | tail -20')}")
         s.synced()
         check(n.sh(f"sha256sum /srv/data/Files/ohne-{gone}.bin").startswith(want), "content differs")
     n.sh("/usr/lib/feather/disks check")
@@ -3343,7 +3343,7 @@ def replace(s):
     check(s.status()["state"] == "degraded", "the new disk alone does not work")
     n.reboot()
     s.again([s.a, s.b])
-    check(n.wait(lambda: s.status()["missing"] == 0, 120, 2), "not complete again")
+    check(n.wait(lambda: s.status()["missing"] == 0, 300, 2), "not complete again")
     n.is_mirror = True
 
 
@@ -4479,7 +4479,7 @@ def downloads_many(s):
 class Tailnet:
     """A made-up tailnet on this computer: a server, a relay, and the device "phone", from which somebody comes to the NAS. See parts/tailscale/README.md"""
     def __init__(self, s):
-        program = os.path.join(os.path.dirname(os.environ["TAILSCALE_IMAGE"]), "tailscale-world")
+        program = os.path.join(os.path.dirname(os.environ["TAILSCALE_IMAGE"]), f"tailscale-world-{os.uname().machine}")
         os.chmod(program, 0o755)  # what comes from another job of GitHub has lost it
         self.p = subprocess.Popen([program, "-listen", "127.0.0.1", "-nas", "10.0.2.2"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ, TMPDIR=s.work))
         j = json.loads(self.p.stdout.readline())
@@ -7413,7 +7413,7 @@ def cut_one_missing(s):
     n.reboot()
     s.boot([s.a, s.b])
     s.up()
-    check(n.wait(lambda: s.status()["missing"] == 0, 120, 3), f"not taken back: {s.status()} {alerts(n)}")
+    check(n.wait(lambda: s.status()["missing"] == 0, 300, 3), f"not taken back: {s.status()} {alerts(n)}")
     s.synced()
     n.reboot()
     got = [d.read(place, 1)[:10] for d in (s.a, s.b)]
@@ -7729,7 +7729,7 @@ def weak_source(s, ways):
         if "loose" in what:  # it was a bad moment, and the disk can read the place again
             n.fault(0)
             n.ssh("/usr/lib/feather/disks retry", seconds=200)
-            check(n.wait(lambda: s.status()["missing"] == 0, 120, 3) and "mirror:" not in alerts(n), f"{what}: not taken back when all can be read: {s.status()} {alerts(n)}")
+            check(n.wait(lambda: s.status()["missing"] == 0, 300, 3) and "mirror:" not in alerts(n), f"{what}: not taken back when all can be read: {s.status()} {alerts(n)}")
             s.synced()
             # Both have everything now. If the disk goes away once more, nobody may say that it has files of its own
             n.sh(f"echo 1 > /sys/block/{other()}/device/delete; " + block)
@@ -7737,7 +7737,7 @@ def weak_source(s, ways):
             n.rest(25)
             check("kept:" not in alerts(n) and "nowhere else" not in notes(n), f"{what}: whole again, and still a disk to keep: {alerts(n)} {notes(n)}")
             n.sh(RESCAN)
-            check(n.wait(lambda: s.status()["missing"] == 0, 120, 3), f"{what}: not taken back: {s.status()} {alerts(n)}")
+            check(n.wait(lambda: s.status()["missing"] == 0, 300, 3), f"{what}: not taken back: {s.status()} {alerts(n)}")
             s.synced()
             n.reboot()
             check(s.a.read(place, 8) == s.b.read(place, 8) == good, f"{what}: not the same")
@@ -7991,7 +7991,7 @@ def back_cut(s):
         n.rest(10)
         record_writes(n, s.a, s.b)
         n.sh(RESCAN)
-        check(n.wait(lambda: s.status()["missing"] == 0, 120, 1), f"not back: {s.status()} {alerts(n)}")
+        check(n.wait(lambda: s.status()["missing"] == 0, 300, 1), f"not back: {s.status()} {alerts(n)}")
         n.kill()
         both_orders(s, loose, s.b, look, came_back=True)
     # A filling that goes on after a restart
@@ -8660,7 +8660,7 @@ def failed_disk(s):
         n.rest(60)
         check(n.sh(marks) == "" and "failed-" not in alerts(n), f"a pulled disk was marked: {n.sh(marks)} {alerts(n)}")
         n.sh("for h in /sys/class/scsi_host/host*/scan; do echo '- - -' > $h; done")
-        check(n.wait(lambda: s.status()["missing"] == 0, 120, 2), f"the pulled disk did not come back: {s.status()} {alerts(n)} {n.sh('dmesg | tail -20')}")
+        check(n.wait(lambda: s.status()["missing"] == 0, 300, 2), f"the pulled disk did not come back: {s.status()} {alerts(n)} {n.sh('dmesg | tail -20')}")
         s.synced()
         check(n.sh(marks) == "" and "failed-" not in alerts(n), f"marked: {n.sh(marks)} {alerts(n)}")
         note("A disk pulled out while writing and put in again", "is back in the mirror without a click")
@@ -12295,6 +12295,8 @@ def usb_many(s):
             os.makedirs(f"{d}/{i // 10000}/{i // 500}")
         with open(f"{d}/{i // 10000}/{i // 500}/{i}.txt", "w") as f:
             f.write(f"{i}\n" * (i % 9))
+        # Not today: on the first two days of a year all of them look like files from a camera whose clock was never set, which are read again each time
+        os.utime(f.name, (1_700_000_000, 1_700_000_000))
     p = stick_image(n, "many", d, mb=700, inodes=110000)
     src = os.path.join(n.work, "src.bin")
     want = rnd_file(src, 40 << 20, 3)

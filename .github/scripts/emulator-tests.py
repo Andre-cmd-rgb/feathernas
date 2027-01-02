@@ -768,8 +768,10 @@ def run(p, job, image, work, out):
             with open(result, "w", encoding="utf-8") as f:
                 json.dump([{"name": test, "title": p["titles"][test], "ok": False, "why": f"stopped after {(time.time() - t) / 60:.0f} minutes: {text[-500:]}", "seconds": round(time.time() - t), "notes": [], "part": f"{part or 1}/{len(units(test)) if part else 1}", "cases": [], "tried": []}], f)
         d = os.path.join(work, "lane-" + name)
-        for path in glob.glob(d + "/**/*.log", recursive=True):
-            if os.path.getsize(path) < 4 << 20:
+        # Without following links: one test makes some to "/" and "..", and glob would go round in them for ever
+        logs = [os.path.join(at, f) for at, _, files in os.walk(d) for f in files if f.endswith(".log")]
+        for path in logs:
+            if os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path) < 4 << 20:
                 to = os.path.join(out, name, os.path.relpath(path, d))
                 os.makedirs(os.path.dirname(to), exist_ok=True)
                 shutil.copy(path, to)

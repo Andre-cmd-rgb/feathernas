@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Builds the program of the part "tailscale": one static file. Without root, and without any compiler but the one that it fetches.
 #   parts/tailscale/build.sh            makes $OUT/tailscale and $OUT/cacert.pem
-#   parts/tailscale/build.sh world      $OUT/tailscale-world for this computer: the tailnet of the tests, see README.md
+#   parts/tailscale/build.sh world      $OUT/tailscale-world-x86_64 and -aarch64, for the computers that run the tests: their tailnet, see README.md
 #   parts/tailscale/build.sh test       the unit tests
 #   parts/tailscale/build.sh modules    lists what is linked in, as: name version folder
 #   parts/tailscale/build.sh fetch      builds nothing, only fetches all that the sources consist of
@@ -57,7 +57,11 @@ case ${1:-} in
 	fetch "https://curl.se/ca/cacert-$CACERT.pem" "cacert-$CACERT.pem" "$CACERT_SHA256"
 	grep -v "^#" "$dl/cacert-$CACERT.pem" > "$OUT/cacert.pem"
 	;;
-world) go build -ldflags "-s -w -buildid=" -o "$OUT/tailscale-world" ./world ;;
+# GitHub builds on PCs and starts the emulator on computers with ARM. The names are those of "uname -m"
+world)
+	GOARCH=amd64 go build -ldflags "-s -w -buildid=" -o "$OUT/tailscale-world-x86_64" ./world
+	GOARCH=arm64 go build -ldflags "-s -w -buildid=" -o "$OUT/tailscale-world-aarch64" ./world
+	;;
 test)
 	go vet -tags "$tags" .
 	go vet ./world
